@@ -5,6 +5,7 @@ package r0synthetic
 import (
 	"sort"
 	"strings"
+	"regexp"
 	"time"
 )
 
@@ -20,9 +21,32 @@ const (
 
 type Label struct{ Name, Kind string }
 
+var immutableDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}// Package r0synthetic models sanitized, source-independent readback comparisons.
+// This is an offline RDT&E reference, not a native collector or release authority.
+package r0synthetic
+
+import (
+	"sort"
+	"strings"
+	"regexp"
+	"time"
+)
+
+type Verdict string
+
+const (
+	Unknown            Verdict = "UNKNOWN"
+	IdentityConflict   Verdict = "IDENTITY_CONFLICT"
+	ObservationChanged Verdict = "OBSERVATION_CHANGED"
+	ConfigurationDrift Verdict = "CONFIGURATION_DRIFT"
+	AgreementOnly      Verdict = "SYNTHETIC_AGREEMENT_NOT_RELEASE_APPROVAL"
+)
+
+)
+
 type Expected struct {
 	Repository, ControllerID, ForgeID, AppID, ScaleSetName string
-	ImmutableImage                                         string
+	ImmutableImage, Provider, Flavor                        string
 	From, Until                                            time.Time
 }
 
@@ -73,8 +97,8 @@ func labels(ls []Label) ([]string, bool) {
 // App and image readings do not establish independently authenticated trust.
 func Assess(e Expected, w Window) Verdict {
 	if e.Repository == "" || e.ControllerID == "" || e.ForgeID == "" || e.AppID == "" ||
-		e.ScaleSetName == "" || !strings.HasPrefix(e.ImmutableImage, "sha256:") ||
-		len(e.ImmutableImage) != len("sha256:")+64 || e.From.IsZero() || !e.Until.After(e.From) ||
+		e.ScaleSetName == "" || e.Provider == "" || e.Flavor == "" ||
+		!immutableDigest.MatchString(e.ImmutableImage) || e.From.IsZero() || !e.Until.After(e.From) ||
 		e.Until.Sub(e.From) > 5*time.Minute {
 		return Unknown
 	}
@@ -87,7 +111,8 @@ func Assess(e Expected, w Window) Verdict {
 	if w.ControllerBefore.Source != w.ControllerAfter.Source || w.ForgeBefore.Source != w.ForgeAfter.Source ||
 		w.AppBefore.Source != w.AppAfter.Source ||
 		w.ControllerBefore.Source == w.ForgeBefore.Source || w.ControllerBefore.Source == w.AppBefore.Source ||
-		w.ForgeBefore.Source == w.AppBefore.Source || w.Image.Source == w.AppBefore.Source {
+		w.ForgeBefore.Source == w.AppBefore.Source || w.Image.Source == w.AppBefore.Source ||
+		w.Image.Source == w.ControllerBefore.Source || w.Image.Source == w.ForgeBefore.Source {
 		return Unknown
 	}
 	if w.ControllerBefore.ResourceID != e.ControllerID || w.ControllerAfter.ResourceID != e.ControllerID ||
@@ -123,7 +148,8 @@ func Assess(e Expected, w Window) Verdict {
 			found = true
 		}
 	}
-	if !found || !w.ControllerBefore.Enabled || w.ControllerBefore.Capacity != 1 || w.ControllerBefore.MinIdle != 0 ||
+	if !found || w.ControllerBefore.Provider != e.Provider || w.ControllerBefore.Flavor != e.Flavor ||
+		!w.ControllerBefore.Enabled || w.ControllerBefore.Capacity != 1 || w.ControllerBefore.MinIdle != 0 ||
 		w.AppBefore.State != "RUNNING" || w.Image.ImageDigest != e.ImmutableImage {
 		return ConfigurationDrift
 	}
