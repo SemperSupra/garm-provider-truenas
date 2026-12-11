@@ -64,7 +64,10 @@ func TestSyntheticR0Matrix(t *testing.T) {
 		{"capacity two is not admitted", func(_ *Expected, w *Window) { w.ControllerBefore.Capacity = 2; w.ControllerAfter.Capacity = 2 }, ConfigurationDrift},
 		{"max window exceeded", func(e *Expected, _ *Window) { e.Until = e.From.Add(6 * time.Minute) }, Unknown},
 		{"missing expected immutable digest", func(e *Expected, _ *Window) { e.ImmutableImage = "latest" }, Unknown},
-		{"malformed digest with matching observed bytes", func(e *Expected, w *Window) { e.ImmutableImage = "sha256:" + strings.Repeat("g", 64); w.Image.ImageDigest = e.ImmutableImage }, Unknown},
+		{"malformed digest with matching observed bytes", func(e *Expected, w *Window) {
+			e.ImmutableImage = "sha256:" + strings.Repeat("g", 64)
+			w.Image.ImageDigest = e.ImmutableImage
+		}, Unknown},
 		{"missing expected backend", func(e *Expected, _ *Window) { e.Provider = "" }, Unknown},
 		{"missing expected profile", func(e *Expected, _ *Window) { e.Flavor = "" }, Unknown},
 		{"stable wrong backend", func(_ *Expected, w *Window) { w.ControllerBefore.Provider = "vm"; w.ControllerAfter.Provider = "vm" }, ConfigurationDrift},
