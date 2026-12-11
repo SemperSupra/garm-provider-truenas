@@ -8,7 +8,7 @@ import (
 
 func baseline() (Expected, Window) {
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	e := Expected{Repository: "example/repo", ControllerID: "10", ForgeID: "700", AppID: "runner-controller", ScaleSetName: "sandbox-linux", ImmutableImage: "sha256:" + strings.Repeat("a", 64), From: at, Until: at.Add(4 * time.Minute)}
+	e := Expected{Repository: "example/repo", ControllerID: "10", ForgeID: "700", AppID: "runner-controller", ScaleSetName: "sandbox-linux", Provider: "apps", Flavor: "standard", ImmutableImage: "sha256:" + strings.Repeat("a", 64), From: at, Until: at.Add(4 * time.Minute)}
 	c := Sample{Source: "controller-get", Repository: e.Repository, ResourceID: e.ControllerID, Name: e.ScaleSetName, ControllerForgeID: e.ForgeID, ObservedAt: at.Add(time.Second), Available: true, Complete: true, Provider: "apps", Flavor: "standard", Capacity: 1, MinIdle: 0, Enabled: true}
 	f := Sample{Source: "forge-registration-get", Repository: e.Repository, ResourceID: e.ForgeID, Name: e.ScaleSetName, ObservedAt: at.Add(2 * time.Second), Available: true, Complete: true, Labels: []Label{{Name: e.ScaleSetName, Kind: "System"}}}
 	a := Sample{Source: "app-read", Repository: e.Repository, ResourceID: e.AppID, ObservedAt: at.Add(time.Minute), Available: true, Complete: true, ContainerID: "container-example", State: "RUNNING"}
@@ -64,6 +64,13 @@ func TestSyntheticR0Matrix(t *testing.T) {
 		{"capacity two is not admitted", func(_ *Expected, w *Window) { w.ControllerBefore.Capacity = 2; w.ControllerAfter.Capacity = 2 }, ConfigurationDrift},
 		{"max window exceeded", func(e *Expected, _ *Window) { e.Until = e.From.Add(6 * time.Minute) }, Unknown},
 		{"missing expected immutable digest", func(e *Expected, _ *Window) { e.ImmutableImage = "latest" }, Unknown},
+		{"malformed digest with matching observed bytes", func(e *Expected, w *Window) { e.ImmutableImage = "sha256:" + strings.Repeat("g", 64); w.Image.ImageDigest = e.ImmutableImage }, Unknown},
+		{"missing expected backend", func(e *Expected, _ *Window) { e.Provider = "" }, Unknown},
+		{"missing expected profile", func(e *Expected, _ *Window) { e.Flavor = "" }, Unknown},
+		{"stable wrong backend", func(_ *Expected, w *Window) { w.ControllerBefore.Provider = "vm"; w.ControllerAfter.Provider = "vm" }, ConfigurationDrift},
+		{"stable wrong profile", func(_ *Expected, w *Window) { w.ControllerBefore.Flavor = "gpu"; w.ControllerAfter.Flavor = "gpu" }, ConfigurationDrift},
+		{"image source borrowed from controller", func(_ *Expected, w *Window) { w.Image.Source = w.ControllerBefore.Source }, Unknown},
+		{"image source borrowed from forge", func(_ *Expected, w *Window) { w.Image.Source = w.ForgeBefore.Source }, Unknown},
 		{"stale host sample", func(e *Expected, w *Window) { w.AppBefore.ObservedAt = e.From.Add(-time.Second) }, Unknown},
 	}
 	for _, tc := range cases {
