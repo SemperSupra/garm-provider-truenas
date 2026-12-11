@@ -3,9 +3,9 @@
 package r0synthetic
 
 import (
+	"regexp"
 	"sort"
 	"strings"
-	"regexp"
 	"time"
 )
 
