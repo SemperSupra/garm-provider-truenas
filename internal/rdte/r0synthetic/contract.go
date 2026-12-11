@@ -21,28 +21,7 @@ const (
 
 type Label struct{ Name, Kind string }
 
-var immutableDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}// Package r0synthetic models sanitized, source-independent readback comparisons.
-// This is an offline RDT&E reference, not a native collector or release authority.
-package r0synthetic
-
-import (
-	"sort"
-	"strings"
-	"regexp"
-	"time"
-)
-
-type Verdict string
-
-const (
-	Unknown            Verdict = "UNKNOWN"
-	IdentityConflict   Verdict = "IDENTITY_CONFLICT"
-	ObservationChanged Verdict = "OBSERVATION_CHANGED"
-	ConfigurationDrift Verdict = "CONFIGURATION_DRIFT"
-	AgreementOnly      Verdict = "SYNTHETIC_AGREEMENT_NOT_RELEASE_APPROVAL"
-)
-
-)
+var immutableDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 type Expected struct {
 	Repository, ControllerID, ForgeID, AppID, ScaleSetName string
