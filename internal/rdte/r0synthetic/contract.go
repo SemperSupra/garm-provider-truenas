@@ -25,7 +25,7 @@ var immutableDigest = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
 type Expected struct {
 	Repository, ControllerID, ForgeID, AppID, ScaleSetName string
-	ImmutableImage, Provider, Flavor                        string
+	ImmutableImage, Provider, Flavor                       string
 	From, Until                                            time.Time
 }
 
