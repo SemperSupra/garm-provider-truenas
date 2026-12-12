@@ -4,8 +4,9 @@ package r0synthetic
 
 import (
 	"regexp"
+	"slices"
 	"sort"
-	"strings"
+	"strconv"
 	"time"
 )
 
@@ -51,31 +52,42 @@ func valid(e Expected, v Sample) bool {
 		!v.ObservedAt.IsZero() && !v.ObservedAt.Before(e.From) && !v.ObservedAt.After(e.Until)
 }
 
-func labels(ls []Label) ([]string, bool) {
+func labels(ls []Label) ([]Label, bool) {
 	if ls == nil {
 		return nil, false
 	}
-	out := make([]string, 0, len(ls))
-	seen := map[string]bool{}
+	out := make([]Label, 0, len(ls))
+	seen := map[Label]bool{}
 	for _, l := range ls {
 		if l.Name == "" || l.Kind == "" {
 			return nil, false
 		}
-		key := l.Kind + ":" + l.Name
-		if seen[key] {
+		if seen[l] {
 			return nil, false
 		}
-		seen[key] = true
-		out = append(out, key)
+		seen[l] = true
+		out = append(out, l)
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Kind == out[j].Kind {
+			return out[i].Name < out[j].Name
+		}
+		return out[i].Kind < out[j].Kind
+	})
 	return out, true
+}
+
+// Compare exact canonical decimal identities without rounding. The synthetic
+// model uses a positive uint64 controller ID and positive signed-64-bit forge ID.
+func positiveDecimal(s string, bits int) bool {
+	n, err := strconv.ParseUint(s, 10, bits)
+	return err == nil && n > 0 && strconv.FormatUint(n, 10) == s
 }
 
 // Assess only compares synthetic, caller-asserted observations. The same-host
 // App and image readings do not establish independently authenticated trust.
 func Assess(e Expected, w Window) Verdict {
-	if e.Repository == "" || e.ControllerID == "" || e.ForgeID == "" || e.AppID == "" ||
+	if e.Repository == "" || !positiveDecimal(e.ControllerID, 64) || !positiveDecimal(e.ForgeID, 63) || e.AppID == "" ||
 		e.ScaleSetName == "" || e.Provider == "" || e.Flavor == "" ||
 		!immutableDigest.MatchString(e.ImmutableImage) || e.From.IsZero() || !e.Until.After(e.From) ||
 		e.Until.Sub(e.From) > 5*time.Minute {
@@ -116,11 +128,11 @@ func Assess(e Expected, w Window) Verdict {
 	if w.ControllerBefore.Provider != w.ControllerAfter.Provider || w.ControllerBefore.Flavor != w.ControllerAfter.Flavor ||
 		w.ControllerBefore.Capacity != w.ControllerAfter.Capacity || w.ControllerBefore.MinIdle != w.ControllerAfter.MinIdle ||
 		w.ControllerBefore.Enabled != w.ControllerAfter.Enabled ||
-		strings.Join(before, "|") != strings.Join(after, "|") ||
+		!slices.Equal(before, after) ||
 		w.AppBefore.State != w.AppAfter.State || w.AppBefore.ContainerID != w.AppAfter.ContainerID {
 		return ObservationChanged
 	}
-	systemLabel := "System:" + e.ScaleSetName
+	systemLabel := Label{Name: e.ScaleSetName, Kind: "System"}
 	found := false
 	for _, v := range before {
 		if v == systemLabel {
