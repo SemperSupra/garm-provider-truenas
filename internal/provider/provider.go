@@ -232,21 +232,31 @@ func (m *Manager) RemoveAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	active := false
+	// Refuse any destructive effect until the entire owned snapshot is
+	// checked. This is not an atomic native generation/worker-idle fence:
+	// the state may still change between the read and each DeleteApp.
+	targets := make([]string, 0, len(apps))
+	seen := make(map[string]struct{}, len(apps))
 	for _, app := range apps {
 		if app.Spec.ControllerID != m.controllerID {
 			continue
 		}
-		if isActive(app.State) {
-			active = true
-			continue
+		if app.Spec.Name == "" {
+			return ErrManagedDrift
 		}
-		if err := m.client.DeleteApp(ctx, app.Spec.Name); err != nil && !errors.Is(err, ErrNotFound) {
+		if _, duplicate := seen[app.Spec.Name]; duplicate {
+			return ErrManagedDrift
+		}
+		seen[app.Spec.Name] = struct{}{}
+		if isActive(app.State) {
+			return ErrActive
+		}
+		targets = append(targets, app.Spec.Name)
+	}
+	for _, name := range targets {
+		if err := m.client.DeleteApp(ctx, name); err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-	}
-	if active {
-		return ErrActive
 	}
 	return nil
 }
@@ -322,10 +332,12 @@ func sanitize(in string) string {
 
 func isActive(state State) bool {
 	switch state {
-	case StateDeploying, StateRunning, StateStopping:
-		return true
-	default:
+	case StateStopped, StateCrashed:
 		return false
+	default:
+		// Treat unknown or newly introduced native states as active.
+		// Unrecognized status must never authorize runner retirement.
+		return true
 	}
 }
 
