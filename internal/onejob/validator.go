@@ -92,12 +92,23 @@ func ValidateRequest(req WorkloadRequest) error {
 	if len(req.ExpectedAssertions) == 0 {
 		return errors.New("at least one expected assertion is required")
 	}
+	expected := make(map[string]struct{}, len(req.ExpectedAssertions))
+	for _, assertion := range req.ExpectedAssertions {
+		if strings.TrimSpace(assertion) == "" {
+			return errors.New("expected assertions must be non-empty")
+		}
+		if _, exists := expected[assertion]; exists {
+			return fmt.Errorf("duplicate expected assertion %q", assertion)
+		}
+		expected[assertion] = struct{}{}
+	}
 	return nil
 }
 
-// ValidateReceipt independently verifies that one ephemeral runner executed the
-// exact requested nonce/assertions, produced a verified artifact digest,
-// deregistered from GitHub, and left zero host residue.
+// ValidateReceipt checks internal consistency and locally supplied artifact bytes.
+// It does NOT independently retrieve GitHub jobs/artifacts or host inventory,
+// prove exactly-one-job exclusivity, or establish runner deregistration/cleanup.
+// Gate E/F require an external collector with separate provenance and receipts.
 func ValidateReceipt(req WorkloadRequest, receipt Receipt) error {
 	if err := ValidateRequest(req); err != nil {
 		return fmt.Errorf("invalid request: %w", err)
@@ -135,25 +146,35 @@ func ValidateReceipt(req WorkloadRequest, receipt Receipt) error {
 	if receipt.TargetVersion != req.ExpectedTarget {
 		return fmt.Errorf("target_version mismatch: got %q, want %q", receipt.TargetVersion, req.ExpectedTarget)
 	}
-	if strings.TrimSpace(receipt.ArtifactName) == "" {
-		return errors.New("artifact_name is required")
+	if strings.TrimSpace(receipt.ArtifactName) == "" || !strings.Contains(receipt.ArtifactName, req.RunNonce) {
+		return errors.New("artifact_name must contain the requested run_nonce")
 	}
 	if !sha256Pattern.MatchString(receipt.ArtifactSHA256) {
 		return fmt.Errorf("artifact_sha256 %q is not a valid lowercase hex sha256", receipt.ArtifactSHA256)
 	}
-	if receipt.ArtifactPayload != "" {
-		sum := sha256.Sum256([]byte(receipt.ArtifactPayload))
-		actual := hex.EncodeToString(sum[:])
-		if actual != receipt.ArtifactSHA256 {
-			return fmt.Errorf("artifact_payload sha256 %q does not match receipt artifact_sha256 %q", actual, receipt.ArtifactSHA256)
-		}
-		if !strings.Contains(receipt.ArtifactPayload, req.RunNonce) {
-			return errors.New("artifact_payload does not contain the requested run_nonce")
-		}
+	// A digest string without independently supplied artifact bytes is not a
+	// verified artifact.  This is a structural integrity gate, not proof that
+	// the caller actually fetched the artifact from GitHub.
+	if receipt.ArtifactPayload == "" {
+		return errors.New("artifact_payload is required to verify its sha256 and run_nonce")
+	}
+	sum := sha256.Sum256([]byte(receipt.ArtifactPayload))
+	actual := hex.EncodeToString(sum[:])
+	if actual != receipt.ArtifactSHA256 {
+		return fmt.Errorf("artifact_payload sha256 %q does not match receipt artifact_sha256 %q", actual, receipt.ArtifactSHA256)
+	}
+	if !strings.Contains(receipt.ArtifactPayload, req.RunNonce) {
+		return errors.New("artifact_payload does not contain the requested run_nonce")
 	}
 
 	passed := make(map[string]struct{}, len(receipt.PassedAssertions))
 	for _, a := range receipt.PassedAssertions {
+		if strings.TrimSpace(a) == "" {
+			return errors.New("passed assertions must be non-empty")
+		}
+		if _, exists := passed[a]; exists {
+			return fmt.Errorf("duplicate passed assertion %q", a)
+		}
 		passed[a] = struct{}{}
 	}
 	for _, want := range req.ExpectedAssertions {
