@@ -123,6 +123,9 @@ func (s *Store) GetApp(ctx context.Context, name string) (provider.App, error) {
 	if app == nil {
 		return provider.App{}, provider.ErrNotFound
 	}
+	if app.Name != name {
+		return provider.App{}, fmt.Errorf("requested App name does not match native readback: %w", provider.ErrManagedDrift)
+	}
 	decoded, err := decodeApp(*app)
 	if errors.Is(err, errUnmanaged) {
 		return provider.App{}, provider.ErrForeign
@@ -165,6 +168,9 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 		}
 		if full == nil {
 			continue
+		}
+		if full.Name != summary.Name {
+			return nil, fmt.Errorf("listed App name does not match full native readback: %w", provider.ErrManagedDrift)
 		}
 		decoded, err := decodeApp(*full)
 		if errors.Is(err, errUnmanaged) {
