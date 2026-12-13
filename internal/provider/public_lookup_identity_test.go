@@ -22,7 +22,7 @@ func TestPublicLookupRejectsOwnedButDifferentTarget(t *testing.T) {
 			Spec: AppSpec{
 				Name:         "garm-example-other",
 				ControllerID: "control-public",
-				PoolID:      "pool-1",
+				PoolID:       "pool-1",
 			},
 			State: StateStopped,
 		},
