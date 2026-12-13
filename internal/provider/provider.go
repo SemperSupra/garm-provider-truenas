@@ -124,6 +124,9 @@ func (m *Manager) Create(ctx context.Context, in Bootstrap) (Instance, error) {
 		if err := m.verifyOwnership(existing, in.PoolID); err != nil {
 			return Instance{}, err
 		}
+		if err := verifyLookupIdentity(existing, name); err != nil {
+			return Instance{}, err
+		}
 		return toInstance(existing), nil
 	}
 	if !errors.Is(err, ErrNotFound) {
@@ -171,6 +174,9 @@ func (m *Manager) Get(ctx context.Context, providerID string) (Instance, error) 
 	if err := m.verifyOwnership(app, ""); err != nil {
 		return Instance{}, err
 	}
+	if err := verifyLookupIdentity(app, providerID); err != nil {
+		return Instance{}, err
+	}
 	return toInstance(app), nil
 }
 
@@ -203,6 +209,9 @@ func (m *Manager) Delete(ctx context.Context, providerID string) error {
 	if err := m.verifyOwnership(app, ""); err != nil {
 		return err
 	}
+	if err := verifyLookupIdentity(app, providerID); err != nil {
+		return err
+	}
 	if isActive(app.State) {
 		return ErrActive
 	}
@@ -219,6 +228,9 @@ func (m *Manager) Stop(ctx context.Context, providerID string) error {
 		return err
 	}
 	if err := m.verifyOwnership(app, ""); err != nil {
+		return err
+	}
+	if err := verifyLookupIdentity(app, providerID); err != nil {
 		return err
 	}
 	if app.State == StateStopped {
@@ -267,6 +279,15 @@ func (m *Manager) verifyOwnership(app App, poolID string) error {
 	}
 	if poolID != "" && app.Spec.PoolID != poolID {
 		return fmt.Errorf("pool mismatch: %w", ErrForeign)
+	}
+	return nil
+}
+
+// A matching controller label does not prove that the lookup returned the
+// requested native App. Never act on an owned but differently named readback.
+func verifyLookupIdentity(app App, expectedName string) error {
+	if expectedName == "" || app.Spec.Name != expectedName {
+		return ErrManagedDrift
 	}
 	return nil
 }
