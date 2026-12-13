@@ -48,7 +48,7 @@ func validFixture() (WorkloadRequest, Receipt) {
 	return req, receipt
 }
 
-func TestValidateReceiptAcceptsValidOneJobProof(t *testing.T) {
+func TestValidateReceiptAcceptsStructurallyValidMockReceipt(t *testing.T) {
 	req, receipt := validFixture()
 	if err := ValidateReceipt(req, receipt); err != nil {
 		t.Fatalf("expected valid receipt to pass, got: %v", err)
@@ -82,6 +82,37 @@ func TestValidateReceiptFailsClosedOnViolations(t *testing.T) {
 			name:    "nonce mismatch rejected",
 			mutate:  func(_ *WorkloadRequest, r *Receipt) { r.RunNonce = "onejob-beta3-20261119-different" },
 			wantErr: "run_nonce mismatch",
+		},
+		{
+			name:    "artifact bytes missing despite digest rejected",
+			mutate:  func(_ *WorkloadRequest, r *Receipt) { r.ArtifactPayload = "" },
+			wantErr: "artifact_payload is required",
+		},
+		{
+			name:    "artifact name not bound to nonce rejected",
+			mutate:  func(_ *WorkloadRequest, r *Receipt) { r.ArtifactName = "receipt-from-another-run" },
+			wantErr: "artifact_name must contain",
+		},
+		{
+			name: "duplicate requested assertion rejected",
+			mutate: func(req *WorkloadRequest, _ *Receipt) {
+				req.ExpectedAssertions = append(req.ExpectedAssertions, req.ExpectedAssertions[0])
+			},
+			wantErr: "duplicate expected assertion",
+		},
+		{
+			name: "empty requested assertion rejected",
+			mutate: func(req *WorkloadRequest, _ *Receipt) {
+				req.ExpectedAssertions = []string{""}
+			},
+			wantErr: "expected assertions must be non-empty",
+		},
+		{
+			name: "duplicate passed assertion rejected",
+			mutate: func(_ *WorkloadRequest, r *Receipt) {
+				r.PassedAssertions = append(r.PassedAssertions, r.PassedAssertions[0])
+			},
+			wantErr: "duplicate passed assertion",
 		},
 		{
 			name:    "artifact digest tamper rejected",
