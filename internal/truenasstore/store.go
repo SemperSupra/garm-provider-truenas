@@ -505,6 +505,53 @@ func decodeApp(app truenas.App) (provider.App, error) {
 	}, nil
 }
 
+// validateComposeJSONKeys checks decoded object-key uniqueness before map
+// unmarshalling can collapse repeated members, including escaped equivalents.
+// The fixed Compose profile needs only shallow nesting.
+func validateComposeJSONKeys(dec *json.Decoder, depth int) error {
+	if depth > 64 {
+		return managedDriftf("custom Compose JSON exceeds nesting limit")
+	}
+	token, err := dec.Token()
+	if err != nil {
+		return managedDriftf("invalid custom Compose JSON token")
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for dec.More() {
+			key, err := dec.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return managedDriftf("invalid custom Compose JSON object key")
+			}
+			if _, exists := seen[name]; exists {
+				return managedDriftf("duplicate custom Compose JSON object key")
+			}
+			seen[name] = struct{}{}
+			if err := validateComposeJSONKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := validateComposeJSONKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return managedDriftf("invalid custom Compose JSON delimiter")
+	}
+	if _, err := dec.Token(); err != nil {
+		return managedDriftf("invalid custom Compose JSON closing delimiter")
+	}
+	return nil
+}
+
 func composeObject(config map[string]any) (map[string]any, error) {
 	if config == nil {
 		return nil, errors.New("managed app configuration was not returned")
@@ -521,6 +568,11 @@ func composeObject(config map[string]any) (map[string]any, error) {
 			return obj, nil
 		}
 		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+			dec := json.NewDecoder(strings.NewReader(text))
+			dec.UseNumber()
+			if err := validateComposeJSONKeys(dec, 0); err != nil {
+				return nil, err
+			}
 			var obj map[string]any
 			if err := json.Unmarshal([]byte(text), &obj); err != nil {
 				return nil, fmt.Errorf("parse returned custom Compose JSON: %w", err)
