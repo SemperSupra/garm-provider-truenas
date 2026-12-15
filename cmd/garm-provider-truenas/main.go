@@ -23,23 +23,34 @@ func main() {
 	os.Exit(runCLI(ctx, os.Stdout, os.Stderr))
 }
 
-func runCLI(ctx context.Context, stdout, stderr io.Writer) int {
+func runCLI(ctx context.Context, stdout, stderr io.Writer) (code int) {
+	code = 1 // Do not report a panicking call as successful.
+	ctx, diag := beginProviderLifecycle(ctx, stderr, os.Getenv)
+	defer func() { diag.finish(code) }()
+	providerPhase(ctx, "validate")
 	ensureScaleSetLifecyclePoolPlaceholder()
 	executionEnv, err := execution.GetEnvironment()
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		if diag == nil {
+			fmt.Fprintln(stderr, err)
+		}
 		return 1
 	}
 
 	prov, err := newExternalProvider(executionEnv.ProviderConfigFile, executionEnv.ControllerID)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
+		if diag == nil {
+			fmt.Fprintln(stderr, err)
+		}
 		return commonExecution.ResolveErrorToExitCode(err)
 	}
 
+	providerPhase(ctx, "provider_call")
 	result, err := executionEnv.Run(ctx, prov)
 	if err != nil {
-		fmt.Fprintf(stderr, "failed to run command: %v\n", err)
+		if diag == nil {
+			fmt.Fprintf(stderr, "failed to run command: %v\n", err)
+		}
 		return commonExecution.ResolveErrorToExitCode(err)
 	}
 	if result != "" {

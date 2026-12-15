@@ -96,6 +96,7 @@ func newExternalProvider(configPath, controllerID string) (*externalProvider, er
 }
 
 func (p *externalProvider) manager(ctx context.Context) (instanceManager, func() error, error) {
+	providerPhase(ctx, "connect")
 	if p.managerFactory != nil {
 		return p.managerFactory(ctx)
 	}
@@ -142,6 +143,7 @@ func (p *externalProvider) manager(ctx context.Context) (instanceManager, func()
 }
 
 func (p *externalProvider) CreateInstance(ctx context.Context, bootstrap garmParams.BootstrapInstance) (garmParams.ProviderInstance, error) {
+	providerPhase(ctx, "validate")
 	if err := validateBootstrapContractForBackend(p.backendName(), bootstrap); err != nil {
 		return garmParams.ProviderInstance{}, badRequest(err)
 	}
@@ -153,6 +155,7 @@ func (p *externalProvider) CreateInstance(ctx context.Context, bootstrap garmPar
 		defer func() { _ = closeBackend() }()
 	}
 
+	providerPhase(ctx, "create")
 	instance, err := manager.Create(ctx, provider.Bootstrap{
 		Name:        bootstrap.Name,
 		OSType:      string(bootstrap.OSType),
@@ -177,6 +180,7 @@ func (p *externalProvider) DeleteInstance(ctx context.Context, instance string) 
 	if closeBackend != nil {
 		defer func() { _ = closeBackend() }()
 	}
+	providerPhase(ctx, "delete")
 	return normalizeProviderError(manager.Delete(ctx, instance))
 }
 
@@ -188,6 +192,7 @@ func (p *externalProvider) GetInstance(ctx context.Context, instance string) (ga
 	if closeBackend != nil {
 		defer func() { _ = closeBackend() }()
 	}
+	providerPhase(ctx, "readback")
 	got, err := manager.Get(ctx, instance)
 	if err != nil {
 		return garmParams.ProviderInstance{}, normalizeProviderError(err)
@@ -203,6 +208,7 @@ func (p *externalProvider) ListInstances(ctx context.Context, poolID string) ([]
 	if closeBackend != nil {
 		defer func() { _ = closeBackend() }()
 	}
+	providerPhase(ctx, "list")
 	instances, err := manager.List(ctx, poolID)
 	if err != nil {
 		return nil, normalizeProviderError(err)
@@ -222,6 +228,7 @@ func (p *externalProvider) RemoveAllInstances(ctx context.Context) error {
 	if closeBackend != nil {
 		defer func() { _ = closeBackend() }()
 	}
+	providerPhase(ctx, "reconcile")
 	return normalizeProviderError(manager.RemoveAll(ctx))
 }
 
@@ -234,6 +241,7 @@ func (p *externalProvider) Stop(ctx context.Context, instance string, force bool
 	if closeBackend != nil {
 		defer func() { _ = closeBackend() }()
 	}
+	providerPhase(ctx, "stop")
 	return normalizeProviderError(manager.Stop(ctx, instance))
 }
 
@@ -245,6 +253,7 @@ func (p *externalProvider) Start(ctx context.Context, instance string) error {
 	if closeBackend != nil {
 		defer func() { _ = closeBackend() }()
 	}
+	providerPhase(ctx, "start")
 	return normalizeProviderError(manager.Start(ctx, instance))
 }
 
@@ -256,7 +265,8 @@ func (p *externalProvider) GetSupportedInterfaceVersions(context.Context) []stri
 	return []string{commonExecution.Version010, commonExecution.Version011}
 }
 
-func (p *externalProvider) ValidatePoolInfo(_ context.Context, image, flavor, providerConfig, extraspecs string) error {
+func (p *externalProvider) ValidatePoolInfo(ctx context.Context, image, flavor, providerConfig, extraspecs string) error {
+	providerPhase(ctx, "validate")
 	if strings.TrimSpace(providerConfig) == "" {
 		return badRequest(errors.New("provider config path is required"))
 	}
