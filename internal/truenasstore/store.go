@@ -80,10 +80,15 @@ func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
 		return nil, nil, fmt.Errorf("connect TrueNAS JSON-RPC transport: %w", err)
 	}
 
-	apps := truenas.NewAppService(ws, ws.Version())
-	store := New(apps, ws)
+	store := newSDKStore(ws, ws.Version())
 	store.callbackHostGateway = cfg.CallbackHostGateway
 	return store, ws.Close, nil
+}
+
+// newSDKStore is the shared construction path for the real SDK and its
+// transport-level synthetic fixtures.
+func newSDKStore(c truenas.SubscribeCaller, version truenas.Version) *Store {
+	return New(truenas.NewAppService(c, version), c)
 }
 
 func New(apps appService, caller jobCaller) *Store {
