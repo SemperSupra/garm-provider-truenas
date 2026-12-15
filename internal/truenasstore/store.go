@@ -193,8 +193,9 @@ func (s *Store) DeleteApp(ctx context.Context, name string) error {
 	if s == nil || s.caller == nil {
 		return errors.New("TrueNAS job caller is required")
 	}
-	// Keep deletion explicitly non-volume-destructive. The provider manager has
-	// already proven ownership and inactive state before this call is reachable.
+	// These flags preserve images and TrueNAS-managed IX volume datasets.
+	// TrueNAS app.delete may still remove Compose volumes. Native worker-idle
+	// and generation fencing are separate acceptance gates.
 	_, err := s.caller.CallAndWait(ctx, "app.delete", []any{
 		name,
 		map[string]any{
@@ -446,6 +447,9 @@ func decodeApp(app truenas.App) (provider.App, error) {
 	}
 	if labels[labelManaged] != "true" {
 		return provider.App{}, errUnmanaged
+	}
+	if len(compose) != 1 {
+		return provider.App{}, managedDriftf("managed app contains unexpected Compose root fields")
 	}
 	if len(services) != 1 {
 		return provider.App{}, managedDriftf("managed app contains unexpected services")
