@@ -157,6 +157,13 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 		return nil, err
 	}
 	sort.Slice(apps, func(i, j int) bool { return apps[i].Name < apps[j].Name })
+	// Reject ambiguous plausible inventory before performing any detail reads.
+	// A repeated native name is not evidence of two distinct owned Apps.
+	for i := 1; i < len(apps); i++ {
+		if apps[i].Name == apps[i-1].Name && plausibleManagedAppName(apps[i].Name) {
+			return nil, managedDriftf("duplicate plausible App name in inventory")
+		}
+	}
 	out := make([]provider.App, 0, len(apps))
 	for _, summary := range apps {
 		if !plausibleManagedAppName(summary.Name) {
