@@ -550,6 +550,9 @@ func labelMap(value any) (map[string]string, error) {
 			if !ok || key == "" {
 				return nil, fmt.Errorf("invalid Compose label %q", text)
 			}
+			if _, exists := out[key]; exists {
+				return nil, managedDriftf("duplicate Compose label key")
+			}
 			out[key] = value
 		}
 	default:
