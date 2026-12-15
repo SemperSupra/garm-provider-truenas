@@ -88,7 +88,61 @@ func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
 // newSDKStore is the shared construction path for the real SDK and its
 // transport-level synthetic fixtures.
 func newSDKStore(c truenas.SubscribeCaller, version truenas.Version) *Store {
-	return New(truenas.NewAppService(c, version), c)
+	return New(truenas.NewAppService(appQueryGuard{SubscribeCaller: c}, version), c)
+}
+
+// appQueryGuard preserves the SDK's transport and job methods. It rejects
+// ambiguous app.query wire results before the SDK can collapse object members
+// or pick the first of multiple point-query records.
+type appQueryGuard struct {
+	truenas.SubscribeCaller
+}
+
+func (g appQueryGuard) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	result, err := g.SubscribeCaller.Call(ctx, method, params)
+	if err != nil || method != "app.query" {
+		return result, err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(result)))
+	dec.UseNumber()
+	if err := validateUniqueJSONKeys(dec, 0); err != nil {
+		return nil, fmt.Errorf("invalid native App query JSON: %w", err)
+	}
+
+	var rows []json.RawMessage
+	if err := json.Unmarshal(result, &rows); err != nil || rows == nil {
+		return nil, managedDriftf("native App query must return a non-null array")
+	}
+	// The pinned SDK uses nil params for inventory and non-nil params
+	// only for a name-filtered point read (including post-create readback).
+	if params != nil && len(rows) > 1 {
+		return nil, managedDriftf("native App point query returned multiple records")
+	}
+	for _, row := range rows {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row, &fields); err != nil || fields == nil {
+			return nil, managedDriftf("native App query contains a non-object record")
+		}
+		// encoding/json matches struct keys case-insensitively. Refuse
+		// alternate spellings of known AppResponse fields before SDK decode.
+		for key := range fields {
+			for _, canonical := range []string{
+				"name", "state", "custom_app", "config", "version",
+				"human_version", "latest_version", "upgrade_available", "active_workloads",
+			} {
+				if key != canonical && strings.EqualFold(key, canonical) {
+					return nil, managedDriftf("native App query contains a noncanonical field")
+				}
+			}
+		}
+		var name string
+		if err := json.Unmarshal(fields["name"], &name); err != nil || strings.TrimSpace(name) == "" {
+			return nil, managedDriftf("native App query record has no valid name")
+		}
+	}
+	// A genuine empty array still does NOT prove native resource absence.
+	// Completeness and generation/worker-idle proofs are separate gates.
+	return result, nil
 }
 
 func New(apps appService, caller jobCaller) *Store {
@@ -510,16 +564,16 @@ func decodeApp(app truenas.App) (provider.App, error) {
 	}, nil
 }
 
-// validateComposeJSONKeys checks decoded object-key uniqueness before map
+// validateUniqueJSONKeys checks decoded object-key uniqueness before map
 // unmarshalling can collapse repeated members, including escaped equivalents.
-// The fixed Compose profile needs only shallow nesting.
-func validateComposeJSONKeys(dec *json.Decoder, depth int) error {
+// Both the fixed Compose profile and the App query wire schema need only shallow nesting.
+func validateUniqueJSONKeys(dec *json.Decoder, depth int) error {
 	if depth > 64 {
-		return managedDriftf("custom Compose JSON exceeds nesting limit")
+		return managedDriftf("JSON exceeds nesting limit")
 	}
 	token, err := dec.Token()
 	if err != nil {
-		return managedDriftf("invalid custom Compose JSON token")
+		return managedDriftf("invalid JSON token")
 	}
 	delim, ok := token.(json.Delim)
 	if !ok {
@@ -532,27 +586,27 @@ func validateComposeJSONKeys(dec *json.Decoder, depth int) error {
 			key, err := dec.Token()
 			name, ok := key.(string)
 			if err != nil || !ok {
-				return managedDriftf("invalid custom Compose JSON object key")
+				return managedDriftf("invalid JSON object key")
 			}
 			if _, exists := seen[name]; exists {
-				return managedDriftf("duplicate custom Compose JSON object key")
+				return managedDriftf("duplicate JSON object key")
 			}
 			seen[name] = struct{}{}
-			if err := validateComposeJSONKeys(dec, depth+1); err != nil {
+			if err := validateUniqueJSONKeys(dec, depth+1); err != nil {
 				return err
 			}
 		}
 	case '[':
 		for dec.More() {
-			if err := validateComposeJSONKeys(dec, depth+1); err != nil {
+			if err := validateUniqueJSONKeys(dec, depth+1); err != nil {
 				return err
 			}
 		}
 	default:
-		return managedDriftf("invalid custom Compose JSON delimiter")
+		return managedDriftf("invalid JSON delimiter")
 	}
 	if _, err := dec.Token(); err != nil {
-		return managedDriftf("invalid custom Compose JSON closing delimiter")
+		return managedDriftf("invalid JSON closing delimiter")
 	}
 	return nil
 }
@@ -575,7 +629,7 @@ func composeObject(config map[string]any) (map[string]any, error) {
 		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
 			dec := json.NewDecoder(strings.NewReader(text))
 			dec.UseNumber()
-			if err := validateComposeJSONKeys(dec, 0); err != nil {
+			if err := validateUniqueJSONKeys(dec, 0); err != nil {
 				return nil, err
 			}
 			var obj map[string]any
