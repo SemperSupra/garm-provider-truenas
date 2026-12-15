@@ -26,6 +26,10 @@ const (
 
 var errUnmanaged = errors.New("app is not managed by garm-provider-truenas")
 
+// ErrUnverifiedAbsence is not provider.ErrNotFound. An empty App query
+// cannot establish resource absence without independent native evidence.
+var ErrUnverifiedAbsence = errors.New("native App absence is not independently verified")
+
 type Config struct {
 	Host                string
 	Username            string
@@ -49,6 +53,7 @@ type Store struct {
 	apps                appService
 	caller              jobCaller
 	callbackHostGateway bool
+	requireAbsenceProof bool
 }
 
 func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
@@ -88,7 +93,11 @@ func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
 // newSDKStore is the shared construction path for the real SDK and its
 // transport-level synthetic fixtures.
 func newSDKStore(c truenas.SubscribeCaller, version truenas.Version) *Store {
-	return New(truenas.NewAppService(appQueryGuard{SubscribeCaller: c}, version), c)
+	store := New(truenas.NewAppService(appQueryGuard{SubscribeCaller: c}, version), c)
+	// Draft safety interlock: no absence authority is established for this
+	// native transport. Fresh provisioning requires that authority.
+	store.requireAbsenceProof = true
+	return store
 }
 
 // appQueryGuard preserves the SDK's transport and job methods. It rejects
@@ -180,6 +189,9 @@ func (s *Store) GetApp(ctx context.Context, name string) (provider.App, error) {
 		return provider.App{}, err
 	}
 	if app == nil {
+		if s.requireAbsenceProof {
+			return provider.App{}, ErrUnverifiedAbsence
+		}
 		return provider.App{}, provider.ErrNotFound
 	}
 	if app.Name != name {
@@ -251,6 +263,9 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 			return nil, fmt.Errorf("validate managed app %q callback host-gateway policy: %w", summary.Name, err)
 		}
 		out = append(out, decoded)
+	}
+	if s.requireAbsenceProof && len(out) == 0 {
+		return nil, ErrUnverifiedAbsence
 	}
 	return out, nil
 }
