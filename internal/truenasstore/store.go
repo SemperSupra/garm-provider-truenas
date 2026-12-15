@@ -167,7 +167,9 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 			return nil, err
 		}
 		if full == nil {
-			continue
+			// A listed candidate without a detail read is an incomplete snapshot,
+			// not evidence that the App is absent or unmanaged.
+			return nil, fmt.Errorf("listed App has no full native readback: %w", provider.ErrManagedDrift)
 		}
 		if full.Name != summary.Name {
 			return nil, fmt.Errorf("listed App name does not match full native readback: %w", provider.ErrManagedDrift)
