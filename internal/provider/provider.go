@@ -10,12 +10,13 @@ import (
 )
 
 var (
-	ErrNotFound        = errors.New("instance not found")
-	ErrActive          = errors.New("instance is active; refusing destructive operation")
-	ErrForeign         = errors.New("instance is not owned by this controller")
-	ErrUnsupported     = errors.New("unsupported execution request")
-	ErrUnsafeOperation = errors.New("operation is unsafe for one-job ephemeral runners")
-	ErrManagedDrift    = errors.New("managed instance runtime profile is invalid")
+	ErrNotFound           = errors.New("instance not found")
+	ErrActive             = errors.New("instance is active; refusing destructive operation")
+	ErrForeign            = errors.New("instance is not owned by this controller")
+	ErrUnsupported        = errors.New("unsupported execution request")
+	ErrUnsafeOperation    = errors.New("operation is unsafe for one-job ephemeral runners")
+	ErrManagedDrift       = errors.New("managed instance runtime profile is invalid")
+	ErrRetirementWithheld = errors.New("retirement withheld: no qualified generation-bound native delete fence or independent exclusivity/idle guard")
 )
 
 const (
@@ -201,7 +202,7 @@ func (m *Manager) List(ctx context.Context, poolID string) ([]Instance, error) {
 func (m *Manager) Delete(ctx context.Context, providerID string) error {
 	app, err := m.client.GetApp(ctx, providerID)
 	if errors.Is(err, ErrNotFound) {
-		return nil
+		return ErrRetirementWithheld
 	}
 	if err != nil {
 		return err
@@ -215,62 +216,10 @@ func (m *Manager) Delete(ctx context.Context, providerID string) error {
 	if isActive(app.State) {
 		return ErrActive
 	}
-	return m.client.DeleteApp(ctx, providerID)
-}
-
-func (m *Manager) Start(context.Context, string) error {
-	return ErrUnsafeOperation
-}
-
-func (m *Manager) Stop(ctx context.Context, providerID string) error {
-	app, err := m.client.GetApp(ctx, providerID)
-	if err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := m.verifyOwnership(app, ""); err != nil {
-		return err
-	}
-	if err := verifyLookupIdentity(app, providerID); err != nil {
-		return err
-	}
-	if app.State == StateStopped {
-		return nil
-	}
-	return ErrUnsafeOperation
-}
-
-func (m *Manager) RemoveAll(ctx context.Context) error {
-	apps, err := m.client.ListApps(ctx)
-	if err != nil {
-		return err
-	}
-	// Refuse any destructive effect until the entire owned snapshot is
-	// checked. This is not an atomic native generation/worker-idle fence:
-	// the state may still change between the read and each DeleteApp.
-	targets := make([]string, 0, len(apps))
-	seen := make(map[string]struct{}, len(apps))
-	for _, app := range apps {
-		if app.Spec.ControllerID != m.controllerID {
-			continue
-		}
-		if app.Spec.Name == "" {
-			return ErrManagedDrift
-		}
-		if _, duplicate := seen[app.Spec.Name]; duplicate {
-			return ErrManagedDrift
-		}
-		seen[app.Spec.Name] = struct{}{}
-		if isActive(app.State) {
-			return ErrActive
-		}
-		targets = append(targets, app.Spec.Name)
-	}
-	for _, name := range targets {
-		if err := m.client.DeleteApp(ctx, name); err != nil && !errors.Is(err, ErrNotFound) {
-			return err
-		}
-	}
-	return nil
+	return ErrRetirementWithheld
 }
 
 func (m *Manager) verifyOwnership(app App, poolID string) error {
@@ -309,6 +258,56 @@ func validateBootstrap(in Bootstrap) error {
 		return fmt.Errorf("bootstrap callback, metadata URL and token are required: %w", ErrUnsupported)
 	}
 	return nil
+}
+
+func (m *Manager) Start(context.Context, string) error {
+	return ErrUnsafeOperation
+}
+
+func (m *Manager) Stop(ctx context.Context, providerID string) error {
+	app, err := m.client.GetApp(ctx, providerID)
+	if err != nil {
+		return err
+	}
+	if err := m.verifyOwnership(app, ""); err != nil {
+		return err
+	}
+	if err := verifyLookupIdentity(app, providerID); err != nil {
+		return err
+	}
+	if app.State == StateStopped {
+		return nil
+	}
+	return ErrUnsafeOperation
+}
+
+func (m *Manager) RemoveAll(ctx context.Context) error {
+	apps, err := m.client.ListApps(ctx)
+	if err != nil {
+		return err
+	}
+	// Validate the full owned snapshot before returning a held retirement.
+	// This snapshot is not an atomic native generation/worker-idle fence.
+	seen := make(map[string]struct{}, len(apps))
+	for _, app := range apps {
+		if app.Spec.ControllerID != m.controllerID {
+			continue
+		}
+		if app.Spec.Name == "" {
+			return ErrManagedDrift
+		}
+		if _, duplicate := seen[app.Spec.Name]; duplicate {
+			return ErrManagedDrift
+		}
+		seen[app.Spec.Name] = struct{}{}
+		if isActive(app.State) {
+			return ErrActive
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return ErrRetirementWithheld
 }
 
 func ownedName(controllerID, requested string) string {

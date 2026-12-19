@@ -24,6 +24,19 @@ const (
 	credentialTmpfsMount = "/run/garm-jit:rw,nosuid,nodev,noexec,uid=1001,gid=1001,mode=0700"
 )
 
+// Withheld upstream retirement contract pins. DeleteApp is fail-closed and
+// never invokes this method while retirement is withheld; these constants
+// only record the last pinned upstream contract (fixture:
+// testdata/truenas-25.04.1-apps-contract.json delete_contract) so drift is
+// caught by TestIXDerivedAppsDeleteContract. Re-pin the method and flags
+// against current upstream evidence in the same change that ever enables a
+// positive delete path, before any qualification of that path.
+const (
+	withheldDeleteMethod          = "app.delete"
+	withheldDeleteRemoveImages    = false
+	withheldDeleteRemoveIXVolumes = false
+)
+
 var errUnmanaged = errors.New("app is not managed by garm-provider-truenas")
 
 // ErrUnverifiedAbsence is not provider.ErrNotFound. An empty App query
@@ -274,17 +287,13 @@ func (s *Store) DeleteApp(ctx context.Context, name string) error {
 	if s == nil || s.caller == nil {
 		return errors.New("TrueNAS job caller is required")
 	}
-	// These flags preserve images and TrueNAS-managed IX volume datasets.
-	// TrueNAS app.delete may still remove Compose volumes. Native worker-idle
-	// and generation fencing are separate acceptance gates.
-	_, err := s.caller.CallAndWait(ctx, "app.delete", []any{
-		name,
-		map[string]any{
-			"remove_images":     false,
-			"remove_ix_volumes": false,
-		},
-	})
-	return err
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Fail closed: the native withheldDeleteMethod contract has no generation-bound fence.
+	// Any future positive path must preserve no-image/no-IX-volume flags and
+	// independently qualify Compose-volume and worker-idle behavior.
+	return provider.ErrRetirementWithheld
 }
 
 func composeConfig(spec provider.AppSpec) (string, error) {
