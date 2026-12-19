@@ -3,6 +3,7 @@ package truenasstore
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"reflect"
 	"testing"
@@ -30,8 +31,8 @@ type ixAppsContract struct {
 	ComposeTimeout       int      `json:"compose_action_timeout_seconds"`
 	DeleteContract       struct {
 		Method                           string `json:"method"`
-		RemoveImages                     bool   `json:"remove_images"`
-		RemoveIXVolumes                  bool   `json:"remove_ix_volumes"`
+		RemoveImages                     *bool  `json:"remove_images"`
+		RemoveIXVolumes                  *bool  `json:"remove_ix_volumes"`
 		ComposeDownRemovesComposeVolumes bool   `json:"truenas_compose_down_removes_compose_volumes"`
 		IXVolumesRemovedOnlyWhenAsked    bool   `json:"ix_volume_datasets_removed_only_when_requested"`
 	} `json:"delete_contract"`
@@ -79,33 +80,62 @@ func TestIXDerivedAppsStateContract(t *testing.T) {
 	}
 }
 
+// Decode into fresh pointers so a missing key or null cannot satisfy a false pin.
+func (c *ixAppsContract) matchesWithheldDeleteOptions() bool {
+	d := &c.DeleteContract
+	return d.RemoveImages != nil && *d.RemoveImages == withheldDeleteRemoveImages &&
+		d.RemoveIXVolumes != nil && *d.RemoveIXVolumes == withheldDeleteRemoveIXVolumes
+}
+
+func TestIXDeleteOptionsRequireExplicitBooleans(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+		want bool
+	}{
+		{"explicit false", `{"remove_images":false,"remove_ix_volumes":false}`, true},
+		{"missing images", `{"remove_ix_volumes":false}`, false},
+		{"missing volumes", `{"remove_images":false}`, false},
+		{"null images", `{"remove_images":null,"remove_ix_volumes":false}`, false},
+		{"null volumes", `{"remove_images":false,"remove_ix_volumes":null}`, false},
+		{"changed images", `{"remove_images":true,"remove_ix_volumes":false}`, false},
+		{"changed volumes", `{"remove_images":false,"remove_ix_volumes":true}`, false},
+		{"string images", `{"remove_images":"false","remove_ix_volumes":false}`, false},
+		{"string volumes", `{"remove_images":false,"remove_ix_volumes":"false"}`, false},
+		{"numeric images", `{"remove_images":0,"remove_ix_volumes":false}`, false},
+		{"numeric volumes", `{"remove_images":false,"remove_ix_volumes":0}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var contract ixAppsContract
+			err := json.Unmarshal([]byte(tc.data), &contract.DeleteContract)
+			if got := err == nil && contract.matchesWithheldDeleteOptions(); got != tc.want {
+				t.Fatalf("option match = %t, want %t (decode error: %v)", got, tc.want, err)
+			}
+		})
+	}
+}
+
 func TestIXDerivedAppsDeleteContract(t *testing.T) {
 	contract := loadIXAppsContract(t)
-	var method string
-	var params any
+	called := false
 	caller := &tnclient.MockClient{
-		CallAndWaitFunc: func(_ context.Context, gotMethod string, gotParams any) (json.RawMessage, error) {
-			method, params = gotMethod, gotParams
+		CallAndWaitFunc: func(_ context.Context, _ string, _ any) (json.RawMessage, error) {
+			called = true
 			return nil, nil
 		},
 	}
 	store := New(nil, caller)
-	if err := store.DeleteApp(context.Background(), "garm-controller-runner-1"); err != nil {
-		t.Fatal(err)
+	if err := store.DeleteApp(context.Background(), "garm-controller-runner-1"); !errors.Is(err, provider.ErrRetirementWithheld) {
+		t.Fatalf("expected fail-closed retirement, got %v", err)
 	}
-	if method != contract.DeleteContract.Method {
-		t.Fatalf("delete method: got %q want %q", method, contract.DeleteContract.Method)
+	if called {
+		t.Fatalf("withheld retirement invoked %s", contract.DeleteContract.Method)
 	}
-	list, ok := params.([]any)
-	if !ok || len(list) != 2 {
-		t.Fatalf("unexpected delete params: %#v", params)
-	}
-	opts, ok := list[1].(map[string]any)
-	if !ok {
-		t.Fatalf("unexpected delete options: %#v", list[1])
-	}
-	if opts["remove_images"] != contract.DeleteContract.RemoveImages || opts["remove_ix_volumes"] != contract.DeleteContract.RemoveIXVolumes {
-		t.Fatalf("provider delete options drifted from source-derived fixture: %#v", opts)
+	// Pin the withheld contract: fixture must match the code constants.
+	// Re-pin both together before any positive delete path is enabled.
+	if contract.DeleteContract.Method != withheldDeleteMethod || !contract.matchesWithheldDeleteOptions() {
+		t.Fatalf("expected method=%q and explicit booleans remove_images=%t remove_ix_volumes=%t",
+			withheldDeleteMethod, withheldDeleteRemoveImages, withheldDeleteRemoveIXVolumes)
 	}
 	if !contract.DeleteContract.ComposeDownRemovesComposeVolumes || !contract.DeleteContract.IXVolumesRemovedOnlyWhenAsked {
 		t.Fatal("fixture must preserve the distinction between Compose-volume teardown and ixVolume dataset deletion")

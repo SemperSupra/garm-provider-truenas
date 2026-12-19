@@ -24,7 +24,24 @@ const (
 	credentialTmpfsMount = "/run/garm-jit:rw,nosuid,nodev,noexec,uid=1001,gid=1001,mode=0700"
 )
 
+// Withheld upstream retirement contract pins. DeleteApp is fail-closed and
+// never invokes this method while retirement is withheld; these constants
+// only record the last pinned upstream contract (fixture:
+// testdata/truenas-25.04.1-apps-contract.json delete_contract) so drift is
+// caught by TestIXDerivedAppsDeleteContract. Re-pin the method and flags
+// against current upstream evidence in the same change that ever enables a
+// positive delete path, before any qualification of that path.
+const (
+	withheldDeleteMethod          = "app.delete"
+	withheldDeleteRemoveImages    = false
+	withheldDeleteRemoveIXVolumes = false
+)
+
 var errUnmanaged = errors.New("app is not managed by garm-provider-truenas")
+
+// ErrUnverifiedAbsence is not provider.ErrNotFound. An empty App query
+// cannot establish resource absence without independent native evidence.
+var ErrUnverifiedAbsence = errors.New("native App absence is not independently verified")
 
 type Config struct {
 	Host                string
@@ -49,6 +66,7 @@ type Store struct {
 	apps                appService
 	caller              jobCaller
 	callbackHostGateway bool
+	requireAbsenceProof bool
 }
 
 func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
@@ -80,10 +98,73 @@ func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
 		return nil, nil, fmt.Errorf("connect TrueNAS JSON-RPC transport: %w", err)
 	}
 
-	apps := truenas.NewAppService(ws, ws.Version())
-	store := New(apps, ws)
+	store := newSDKStore(ws, ws.Version())
 	store.callbackHostGateway = cfg.CallbackHostGateway
 	return store, ws.Close, nil
+}
+
+// newSDKStore is the shared construction path for the real SDK and its
+// transport-level synthetic fixtures.
+func newSDKStore(c truenas.SubscribeCaller, version truenas.Version) *Store {
+	store := New(truenas.NewAppService(appQueryGuard{SubscribeCaller: c}, version), c)
+	// Draft safety interlock: no absence authority is established for this
+	// native transport. Fresh provisioning requires that authority.
+	store.requireAbsenceProof = true
+	return store
+}
+
+// appQueryGuard preserves the SDK's transport and job methods. It rejects
+// ambiguous app.query wire results before the SDK can collapse object members
+// or pick the first of multiple point-query records.
+type appQueryGuard struct {
+	truenas.SubscribeCaller
+}
+
+func (g appQueryGuard) Call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	result, err := g.SubscribeCaller.Call(ctx, method, params)
+	if err != nil || method != "app.query" {
+		return result, err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(result)))
+	dec.UseNumber()
+	if err := validateUniqueJSONKeys(dec, 0); err != nil {
+		return nil, fmt.Errorf("invalid native App query JSON: %w", err)
+	}
+
+	var rows []json.RawMessage
+	if err := json.Unmarshal(result, &rows); err != nil || rows == nil {
+		return nil, managedDriftf("native App query must return a non-null array")
+	}
+	// The pinned SDK uses nil params for inventory and non-nil params
+	// only for a name-filtered point read (including post-create readback).
+	if params != nil && len(rows) > 1 {
+		return nil, managedDriftf("native App point query returned multiple records")
+	}
+	for _, row := range rows {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(row, &fields); err != nil || fields == nil {
+			return nil, managedDriftf("native App query contains a non-object record")
+		}
+		// encoding/json matches struct keys case-insensitively. Refuse
+		// alternate spellings of known AppResponse fields before SDK decode.
+		for key := range fields {
+			for _, canonical := range []string{
+				"name", "state", "custom_app", "config", "version",
+				"human_version", "latest_version", "upgrade_available", "active_workloads",
+			} {
+				if key != canonical && strings.EqualFold(key, canonical) {
+					return nil, managedDriftf("native App query contains a noncanonical field")
+				}
+			}
+		}
+		var name string
+		if err := json.Unmarshal(fields["name"], &name); err != nil || strings.TrimSpace(name) == "" {
+			return nil, managedDriftf("native App query record has no valid name")
+		}
+	}
+	// A genuine empty array still does NOT prove native resource absence.
+	// Completeness and generation/worker-idle proofs are separate gates.
+	return result, nil
 }
 
 func New(apps appService, caller jobCaller) *Store {
@@ -121,7 +202,13 @@ func (s *Store) GetApp(ctx context.Context, name string) (provider.App, error) {
 		return provider.App{}, err
 	}
 	if app == nil {
+		if s.requireAbsenceProof {
+			return provider.App{}, ErrUnverifiedAbsence
+		}
 		return provider.App{}, provider.ErrNotFound
+	}
+	if app.Name != name {
+		return provider.App{}, fmt.Errorf("requested App name does not match native readback: %w", provider.ErrManagedDrift)
 	}
 	decoded, err := decodeApp(*app)
 	if errors.Is(err, errUnmanaged) {
@@ -154,6 +241,13 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 		return nil, err
 	}
 	sort.Slice(apps, func(i, j int) bool { return apps[i].Name < apps[j].Name })
+	// Reject ambiguous plausible inventory before performing any detail reads.
+	// A repeated native name is not evidence of two distinct owned Apps.
+	for i := 1; i < len(apps); i++ {
+		if apps[i].Name == apps[i-1].Name && plausibleManagedAppName(apps[i].Name) {
+			return nil, managedDriftf("duplicate plausible App name in inventory")
+		}
+	}
 	out := make([]provider.App, 0, len(apps))
 	for _, summary := range apps {
 		if !plausibleManagedAppName(summary.Name) {
@@ -164,7 +258,12 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 			return nil, err
 		}
 		if full == nil {
-			continue
+			// A listed candidate without a detail read is an incomplete snapshot,
+			// not evidence that the App is absent or unmanaged.
+			return nil, fmt.Errorf("listed App has no full native readback: %w", provider.ErrManagedDrift)
+		}
+		if full.Name != summary.Name {
+			return nil, fmt.Errorf("listed App name does not match full native readback: %w", provider.ErrManagedDrift)
 		}
 		decoded, err := decodeApp(*full)
 		if errors.Is(err, errUnmanaged) {
@@ -178,6 +277,9 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 		}
 		out = append(out, decoded)
 	}
+	if s.requireAbsenceProof && len(out) == 0 {
+		return nil, ErrUnverifiedAbsence
+	}
 	return out, nil
 }
 
@@ -185,18 +287,14 @@ func (s *Store) DeleteApp(ctx context.Context, name string) error {
 	if s == nil || s.caller == nil {
 		return errors.New("TrueNAS job caller is required")
 	}
-	// Keep deletion explicitly non-volume-destructive. The provider manager has
-	// already proven ownership and inactive state before this call is reachable.
-	_, err := s.caller.CallAndWait(ctx, "app.delete", []any{
-		name,
-		map[string]any{
-			"remove_images":     false,
-			"remove_ix_volumes": false,
-		},
-	})
-	return err
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Fail closed: the native withheldDeleteMethod contract has no generation-bound fence.
+	// Any future positive path must preserve no-image/no-IX-volume flags and
+	// independently qualify Compose-volume and worker-idle behavior.
+	return provider.ErrRetirementWithheld
 }
-
 func composeConfig(spec provider.AppSpec) (string, error) {
 	if spec.Image != provider.RunnerImage || spec.ExecutionProfile != provider.FlavorLinuxGeneral {
 		return "", fmt.Errorf("image/profile is outside the allowlisted runner profile: %w", provider.ErrUnsupported)
@@ -439,6 +537,9 @@ func decodeApp(app truenas.App) (provider.App, error) {
 	if labels[labelManaged] != "true" {
 		return provider.App{}, errUnmanaged
 	}
+	if len(compose) != 1 {
+		return provider.App{}, managedDriftf("managed app contains unexpected Compose root fields")
+	}
 	if len(services) != 1 {
 		return provider.App{}, managedDriftf("managed app contains unexpected services")
 	}
@@ -486,6 +587,53 @@ func decodeApp(app truenas.App) (provider.App, error) {
 	}, nil
 }
 
+// validateUniqueJSONKeys checks decoded object-key uniqueness before map
+// unmarshalling can collapse repeated members, including escaped equivalents.
+// Both the fixed Compose profile and the App query wire schema need only shallow nesting.
+func validateUniqueJSONKeys(dec *json.Decoder, depth int) error {
+	if depth > 64 {
+		return managedDriftf("JSON exceeds nesting limit")
+	}
+	token, err := dec.Token()
+	if err != nil {
+		return managedDriftf("invalid JSON token")
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch delim {
+	case '{':
+		seen := make(map[string]struct{})
+		for dec.More() {
+			key, err := dec.Token()
+			name, ok := key.(string)
+			if err != nil || !ok {
+				return managedDriftf("invalid JSON object key")
+			}
+			if _, exists := seen[name]; exists {
+				return managedDriftf("duplicate JSON object key")
+			}
+			seen[name] = struct{}{}
+			if err := validateUniqueJSONKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := validateUniqueJSONKeys(dec, depth+1); err != nil {
+				return err
+			}
+		}
+	default:
+		return managedDriftf("invalid JSON delimiter")
+	}
+	if _, err := dec.Token(); err != nil {
+		return managedDriftf("invalid JSON closing delimiter")
+	}
+	return nil
+}
+
 func composeObject(config map[string]any) (map[string]any, error) {
 	if config == nil {
 		return nil, errors.New("managed app configuration was not returned")
@@ -502,6 +650,11 @@ func composeObject(config map[string]any) (map[string]any, error) {
 			return obj, nil
 		}
 		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+			dec := json.NewDecoder(strings.NewReader(text))
+			dec.UseNumber()
+			if err := validateUniqueJSONKeys(dec, 0); err != nil {
+				return nil, err
+			}
 			var obj map[string]any
 			if err := json.Unmarshal([]byte(text), &obj); err != nil {
 				return nil, fmt.Errorf("parse returned custom Compose JSON: %w", err)
@@ -541,6 +694,9 @@ func labelMap(value any) (map[string]string, error) {
 			key, value, ok := strings.Cut(text, "=")
 			if !ok || key == "" {
 				return nil, fmt.Errorf("invalid Compose label %q", text)
+			}
+			if _, exists := out[key]; exists {
+				return nil, managedDriftf("duplicate Compose label key")
 			}
 			out[key] = value
 		}

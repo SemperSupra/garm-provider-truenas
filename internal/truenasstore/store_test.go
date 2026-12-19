@@ -395,29 +395,20 @@ func TestListFailsClosedForPlausibleManagedNameWithMalformedConfig(t *testing.T)
 	}
 }
 
-func TestDeleteUsesExplicitNonVolumeDestructiveOptions(t *testing.T) {
-	var method string
-	var params any
+func TestDeleteAppWithheldMakesNoNativeCall(t *testing.T) {
+	called := false
 	caller := &tnclient.MockClient{
-		CallAndWaitFunc: func(_ context.Context, gotMethod string, gotParams any) (json.RawMessage, error) {
-			method, params = gotMethod, gotParams
+		CallAndWaitFunc: func(_ context.Context, _ string, _ any) (json.RawMessage, error) {
+			called = true
 			return nil, nil
 		},
 	}
 	store := New(&truenas.MockAppService{}, caller)
-	if err := store.DeleteApp(context.Background(), "garm-controller-runner-1"); err != nil {
-		t.Fatal(err)
+	if err := store.DeleteApp(context.Background(), "garm-controller-runner-1"); !errors.Is(err, provider.ErrRetirementWithheld) {
+		t.Fatalf("expected fail-closed retirement, got %v", err)
 	}
-	if method != "app.delete" {
-		t.Fatalf("unexpected delete method: %s", method)
-	}
-	list, ok := params.([]any)
-	if !ok || len(list) != 2 {
-		t.Fatalf("unexpected delete params: %#v", params)
-	}
-	opts, ok := list[1].(map[string]any)
-	if !ok || opts["remove_images"] != false || opts["remove_ix_volumes"] != false {
-		t.Fatalf("delete options are not fail-closed: %#v", list[1])
+	if called {
+		t.Fatal("withheld retirement invoked native app.delete")
 	}
 }
 

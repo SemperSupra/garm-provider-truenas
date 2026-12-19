@@ -158,6 +158,9 @@ func stringMap(value any) (map[string]string, error) {
 			if !ok || key == "" {
 				return nil, fmt.Errorf("invalid environment entry %q", text)
 			}
+			if _, exists := out[key]; exists {
+				return nil, managedDriftf("duplicate Compose environment key")
+			}
 			out[key] = val
 		}
 	default:
