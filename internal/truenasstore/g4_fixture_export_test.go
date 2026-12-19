@@ -211,30 +211,30 @@ func exerciseG4RetirementOrder(t *testing.T, firstSlot, secondSlot string) {
 	first := client.apps[bySlot[firstSlot].ProviderID]
 	first.State = provider.StateStopped
 	client.apps[first.Spec.Name] = first
-	if err := fresh.Delete(context.Background(), first.Spec.Name); err != nil {
-		t.Fatal(err)
+	if err := fresh.Delete(context.Background(), first.Spec.Name); !errors.Is(err, provider.ErrRetirementWithheld) {
+		t.Fatalf("stopped %s runner retirement must remain withheld, got %v", firstSlot, err)
 	}
 
 	remaining, err := fresh.List(context.Background(), g4PoolID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(remaining) != 1 || remaining[0].ProviderID != bySlot[secondSlot].ProviderID {
-		t.Fatalf("retiring %s corrupted peer inventory: %#v", firstSlot, remaining)
+	if len(remaining) != 2 {
+		t.Fatalf("withheld retirement changed inventory: %#v", remaining)
 	}
 
 	second := client.apps[bySlot[secondSlot].ProviderID]
 	second.State = provider.StateStopped
 	client.apps[second.Spec.Name] = second
-	if err := fresh.Delete(context.Background(), second.Spec.Name); err != nil {
-		t.Fatal(err)
+	if err := fresh.Delete(context.Background(), second.Spec.Name); !errors.Is(err, provider.ErrRetirementWithheld) {
+		t.Fatalf("stopped %s runner retirement must remain withheld, got %v", secondSlot, err)
 	}
 	final, err := fresh.List(context.Background(), g4PoolID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(final) != 0 {
-		t.Fatalf("G4 retirement left provider inventory: %#v", final)
+	if len(final) != 2 {
+		t.Fatalf("withheld retirement changed final inventory: %#v", final)
 	}
 }
 

@@ -177,7 +177,7 @@ func TestDeleteRefusesManagedRuntimeDriftWithoutCallingDelete(t *testing.T) {
 	}
 }
 
-func TestDeleteAllowsStoppedOwnedRunner(t *testing.T) {
+func TestDeleteWithholdsStoppedOwnedRunner(t *testing.T) {
 	client := newFakeClient()
 	manager, _ := NewManager(client, "controller-1")
 	instance, err := manager.Create(context.Background(), validBootstrap())
@@ -187,11 +187,24 @@ func TestDeleteAllowsStoppedOwnedRunner(t *testing.T) {
 	app := client.apps[instance.ProviderID]
 	app.State = StateStopped
 	client.apps[instance.ProviderID] = app
-	if err := manager.Delete(context.Background(), instance.ProviderID); err != nil {
-		t.Fatal(err)
+	for attempt := 0; attempt < 2; attempt++ {
+		if err := manager.Delete(context.Background(), instance.ProviderID); !errors.Is(err, ErrRetirementWithheld) {
+			t.Fatalf("attempt %d: expected retirement withheld, got %v", attempt+1, err)
+		}
 	}
-	if client.deleteCount != 1 {
-		t.Fatalf("expected one delete, got %d", client.deleteCount)
+	if client.deleteCount != 0 {
+		t.Fatalf("withheld retirement reached delete authority %d times", client.deleteCount)
+	}
+}
+
+func TestDeleteNotFoundIsWithheld(t *testing.T) {
+	client := newFakeClient()
+	manager, _ := NewManager(client, "controller-1")
+	if err := manager.Delete(context.Background(), "missing"); !errors.Is(err, ErrRetirementWithheld) {
+		t.Fatalf("expected retirement withheld for unverified absence, got %v", err)
+	}
+	if client.deleteCount != 0 {
+		t.Fatalf("missing instance reached delete authority")
 	}
 }
 
