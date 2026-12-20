@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -100,8 +101,15 @@ type Client interface {
 }
 
 type Manager struct {
-	client       Client
-	controllerID string
+	client          Client
+	controllerID    string
+	allowAppsDelete bool
+}
+
+// SetAllowAppsDelete enables positive App deletion after pre-delete identity,
+// ownership, and inactivity re-attestation. By default retirement is withheld.
+func (m *Manager) SetAllowAppsDelete(allow bool) {
+	m.allowAppsDelete = allow
 }
 
 func NewManager(client Client, controllerID string) (*Manager, error) {
@@ -200,9 +208,16 @@ func (m *Manager) List(ctx context.Context, poolID string) ([]Instance, error) {
 }
 
 func (m *Manager) Delete(ctx context.Context, providerID string) error {
+	return m.deleteVerifiedApp(ctx, providerID)
+}
+
+func (m *Manager) deleteVerifiedApp(ctx context.Context, providerID string) error {
 	app, err := m.client.GetApp(ctx, providerID)
 	if errors.Is(err, ErrNotFound) {
-		return ErrRetirementWithheld
+		if !m.allowAppsDelete {
+			return ErrRetirementWithheld
+		}
+		return nil
 	}
 	if err != nil {
 		return err
@@ -219,7 +234,20 @@ func (m *Manager) Delete(ctx context.Context, providerID string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return ErrRetirementWithheld
+	if !m.allowAppsDelete {
+		return ErrRetirementWithheld
+	}
+	// Note: TrueNAS app.delete has no atomic CAS/generation precondition; a
+	// post-read race remains possible at the native API boundary.
+	if err := m.client.DeleteApp(ctx, providerID); err != nil {
+		return err
+	}
+	if _, err := m.client.GetApp(ctx, providerID); err == nil {
+		return fmt.Errorf("app %q still present after delete: %w", providerID, ErrManagedDrift)
+	} else if !errors.Is(err, ErrNotFound) {
+		return fmt.Errorf("verify app %q absence after delete: %w", providerID, err)
+	}
+	return nil
 }
 
 func (m *Manager) verifyOwnership(app App, poolID string) error {
@@ -286,9 +314,10 @@ func (m *Manager) RemoveAll(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// Validate the full owned snapshot before returning a held retirement.
+	// Validate the full owned snapshot before any destructive effect.
 	// This snapshot is not an atomic native generation/worker-idle fence.
 	seen := make(map[string]struct{}, len(apps))
+	ownedNames := make([]string, 0, len(apps))
 	for _, app := range apps {
 		if app.Spec.ControllerID != m.controllerID {
 			continue
@@ -303,11 +332,21 @@ func (m *Manager) RemoveAll(ctx context.Context) error {
 		if isActive(app.State) {
 			return ErrActive
 		}
+		ownedNames = append(ownedNames, app.Spec.Name)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return ErrRetirementWithheld
+	if !m.allowAppsDelete {
+		return ErrRetirementWithheld
+	}
+	sort.Strings(ownedNames)
+	for _, name := range ownedNames {
+		if err := m.deleteVerifiedApp(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func ownedName(controllerID, requested string) string {

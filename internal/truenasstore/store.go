@@ -50,6 +50,7 @@ type Config struct {
 	Port                int
 	InsecureSkipVerify  bool
 	CallbackHostGateway bool
+	AllowAppsDelete     bool
 }
 
 type appService interface {
@@ -67,6 +68,13 @@ type Store struct {
 	caller              jobCaller
 	callbackHostGateway bool
 	requireAbsenceProof bool
+	allowAppsDelete     bool
+}
+
+// SetAllowAppsDelete enables positive App deletion after pre-delete native
+// readback verification. By default Store.DeleteApp fails closed.
+func (s *Store) SetAllowAppsDelete(allow bool) {
+	s.allowAppsDelete = allow
 }
 
 func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
@@ -100,6 +108,10 @@ func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
 
 	store := newSDKStore(ws, ws.Version())
 	store.callbackHostGateway = cfg.CallbackHostGateway
+	if cfg.AllowAppsDelete {
+		store.allowAppsDelete = true
+		store.requireAbsenceProof = false
+	}
 	return store, ws.Close, nil
 }
 
@@ -290,10 +302,40 @@ func (s *Store) DeleteApp(ctx context.Context, name string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Fail closed: the native withheldDeleteMethod contract has no generation-bound fence.
-	// Any future positive path must preserve no-image/no-IX-volume flags and
-	// independently qualify Compose-volume and worker-idle behavior.
-	return provider.ErrRetirementWithheld
+	if !s.allowAppsDelete {
+		// Fail closed: the native withheldDeleteMethod contract has no generation-bound fence.
+		return provider.ErrRetirementWithheld
+	}
+	if strings.TrimSpace(name) == "" {
+		return provider.ErrManagedDrift
+	}
+	app, err := s.GetApp(ctx, name)
+	if err != nil {
+		return err
+	}
+	if app.Spec.Name != name {
+		return provider.ErrManagedDrift
+	}
+	if app.State != provider.StateStopped && app.State != provider.StateCrashed {
+		return provider.ErrActive
+	}
+	// Preserve no-image and no-IX-volume flags; note that TrueNAS app.delete
+	// has no atomic CAS precondition so a post-read race remains possible.
+	if _, err := s.caller.CallAndWait(ctx, withheldDeleteMethod, []any{
+		name,
+		map[string]any{
+			"remove_images":     withheldDeleteRemoveImages,
+			"remove_ix_volumes": withheldDeleteRemoveIXVolumes,
+		},
+	}); err != nil {
+		return fmt.Errorf("delete app %q: %w", name, err)
+	}
+	if _, err := s.GetApp(ctx, name); err == nil {
+		return fmt.Errorf("app %q still present after delete: %w", name, provider.ErrManagedDrift)
+	} else if !errors.Is(err, provider.ErrNotFound) {
+		return fmt.Errorf("verify app %q absence after delete: %w", name, err)
+	}
+	return nil
 }
 func composeConfig(spec provider.AppSpec) (string, error) {
 	if spec.Image != provider.RunnerImage || spec.ExecutionProfile != provider.FlavorLinuxGeneral {
