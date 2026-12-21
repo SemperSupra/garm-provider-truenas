@@ -1,7 +1,8 @@
 # TrueNAS 26 BETA.3 container-v1 compatibility profile
 
-Authority: `SemperSupra/garm-provider-truenas-private#14`, rolled up by
-`SemperSupra/garm-provider-truenas-private#43`.
+Authority: governed in the private development repository
+(`SemperSupra/garm-provider-truenas-private`); this public profile is
+source/static only and carries no admission of its own.
 
 This document is a source/static compatibility profile. It is **not** a runtime
 support claim. The matrix cell remains `OPEN` until the B0-B5 runtime ladder
