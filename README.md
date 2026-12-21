@@ -76,7 +76,7 @@ The supported path is intentionally narrow:
 - fixed pinned runtime image and exact checksummed official GitHub runner tool contract;
 - container-native JIT bootstrap with credential bytes isolated on a `noexec` tmpfs;
 - no host Docker socket, host mounts, or privileged mode;
-- provider-side ownership, resource ceilings, idempotency, reconciliation, and safe-retirement checks;
+- provider-side ownership, resource ceilings, idempotency, reconciliation, and fail-closed retirement withholding (positive retirement is withheld — see Status);
 - public CI on GitHub-hosted runners covering formatting, module integrity, vet, race tests, build, mocked GARM/TrueNAS behavior, and a real Docker smoke of the pinned image plus verified runner payload and Node 24;
 - capacity-one real TrueNAS hardware-in-loop runtime realization and the first bounded private pilot are qualified through separately governed private evidence; routine capacity above one still requires distinct concurrency HIL and remains unqualified.
 
