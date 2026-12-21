@@ -61,6 +61,7 @@ func TestTrueNASUnknownBackendFailsClosed(t *testing.T) {
 func TestProviderConfigSchemaExposesStableBackendIDs(t *testing.T) {
 	for _, want := range []string{
 		`"backend": {"type": "string", "enum": ["apps", "container", "vm"], "default": "apps"}`,
+		`"vm_seed_parent": {"type": "string", "minLength": 1}`,
 	} {
 		if !strings.Contains(providerConfigSchema, want) {
 			t.Fatalf("provider schema missing backend contract %q", want)
