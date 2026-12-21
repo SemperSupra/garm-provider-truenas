@@ -138,3 +138,156 @@ func TestTruenasVMClientAdapterLifecycle(t *testing.T) {
 		t.Fatalf("Delete failed: vmID=%d err=%v", caller.deletedVMID, err)
 	}
 }
+
+func TestVMManagerWithTruenasVMClientEndToEnd(t *testing.T) {
+	var vmExists bool
+	var vmName string
+	var vmDesc string
+	var vmState = "STOPPED"
+	var vmVCPUs int
+	var vmMemMiB int64
+	var attachedISO string
+	var putBytes int
+
+	caller := &fakeContainerCallerAdapter{
+		fn: func(method string, params any) (json.RawMessage, error) {
+			switch method {
+			case "system.version":
+				return json.RawMessage(`"TrueNAS-25.10.7"`), nil
+			case "vm.query":
+				args, _ := params.([]any)
+				if len(args) > 0 {
+					filters, _ := args[0].([][]any)
+					if len(filters) > 0 && filters[0][0] == "name" && filters[0][2] == vmbackend.TemplateRuntimeName {
+						desc, _ := json.Marshal(vmbackend.Template{
+							Name:         vmbackend.TemplateFamily,
+							Version:      vmbackend.TemplateVersion,
+							SourceURL:    vmbackend.TemplateSourceURL,
+							SourceSHA256: vmbackend.TemplateSourceSHA256,
+						})
+						b, _ := json.Marshal([]truenasstore.VMRecord{{
+							ID:          21,
+							Name:        vmbackend.TemplateRuntimeName,
+							Description: string(desc),
+							Status:      truenasstore.VMStatus{State: "STOPPED"},
+						}})
+						return b, nil
+					}
+				}
+				if !vmExists {
+					return json.RawMessage(`[]`), nil
+				}
+				devs := []truenasstore.VMDeviceRecord{{
+					ID:         1,
+					VM:         42,
+					Attributes: truenasstore.VMDeviceAttributes{DType: "DISK", Path: "/dev/zvol/Apps/" + vmbackend.TemplateRuntimeName + "_clone"},
+				}}
+				if attachedISO != "" {
+					devs = append(devs, truenasstore.VMDeviceRecord{
+						ID:         99,
+						VM:         42,
+						Attributes: truenasstore.VMDeviceAttributes{DType: "CDROM", Path: attachedISO},
+					})
+				}
+				b, _ := json.Marshal([]truenasstore.VMRecord{{
+					ID:          42,
+					Name:        vmName,
+					Description: vmDesc,
+					VCPUs:       vmVCPUs,
+					MemoryMiB:   vmMemMiB,
+					Autostart:   false,
+					Status:      truenasstore.VMStatus{State: vmState},
+					Devices:     devs,
+				}})
+				return b, nil
+			case "vm.clone":
+				vmExists = true
+				vmName = params.([]any)[1].(string)
+				vmState = "STOPPED"
+				return json.RawMessage(`42`), nil
+			case "vm.update":
+				req := params.([]any)[1].(truenasstore.VMUpdateRequest)
+				if req.Description != nil {
+					vmDesc = *req.Description
+				}
+				if req.VCPUs != nil {
+					vmVCPUs = *req.VCPUs
+				}
+				if req.MemoryMiB != nil {
+					vmMemMiB = *req.MemoryMiB
+				}
+				return json.RawMessage(`true`), nil
+			case "pool.dataset.create", "pool.dataset.delete":
+				return json.RawMessage(`true`), nil
+			case "filesystem.put":
+				b64 := params.([]any)[1].(map[string]any)["content"].(string)
+				putBytes = (len(b64) / 4) * 3
+				return json.RawMessage(`true`), nil
+			case "filesystem.stat":
+				// BuildNoCloudISO returns sector-aligned bytes (multiple of 2048); adjust for base64 padding if any.
+				sz := (putBytes / 2048) * 2048
+				b, _ := json.Marshal(map[string]any{"size": sz, "mode": 0o600})
+				return b, nil
+			case "vm.device.create":
+				attrs := params.([]any)[0].(map[string]any)["attributes"].(map[string]any)
+				attachedISO = attrs["path"].(string)
+				return json.RawMessage(`{"id":99,"vm":42,"attributes":{"dtype":"CDROM","path":"` + attachedISO + `"}}`), nil
+			case "vm.device.query":
+				if attachedISO == "" {
+					return json.RawMessage(`[]`), nil
+				}
+				return json.RawMessage(`[{"id":99,"vm":42,"attributes":{"dtype":"CDROM","path":"` + attachedISO + `"}}]`), nil
+			case "vm.device.delete":
+				attachedISO = ""
+				return json.RawMessage(`true`), nil
+			case "vm.start":
+				vmState = "RUNNING"
+				return json.RawMessage(`true`), nil
+			case "vm.stop":
+				vmState = "STOPPED"
+				return json.RawMessage(`true`), nil
+			case "vm.delete":
+				vmExists = false
+				return json.RawMessage(`true`), nil
+			default:
+				return nil, errors.New("unexpected method: " + method)
+			}
+		},
+	}
+
+	mgr, err := vmbackend.New(&truenasVMClient{store: truenasstore.New(nil, caller), seedParent: "Apps"}, "ctrl-1", "TrueNAS-25.10.7")
+	if err != nil {
+		t.Fatalf("vmbackend.New failed: %v", err)
+	}
+	ctx := context.Background()
+	inst, err := mgr.Create(ctx, provider.Bootstrap{
+		Name:        "runner-1",
+		OSType:      "linux",
+		Arch:        "amd64",
+		Flavor:      vmbackend.FlavorLinuxGeneral,
+		PoolID:      "pool-1",
+		CallbackURL: "https://garm.example.invalid/cb",
+		MetadataURL: "https://garm.example.invalid/meta",
+		Token:       "tok-secret",
+	})
+	if err != nil || inst.ProviderID != "vm:42" || inst.Status != "running" {
+		t.Fatalf("Create failed: %#v err=%v", inst, err)
+	}
+	if _, err := mgr.Get(ctx, inst.ProviderID); err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if err := mgr.Stop(ctx, inst.ProviderID); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if err := mgr.Delete(ctx, inst.ProviderID); err != nil {
+		t.Fatalf("Delete failed: %v", err)
+	}
+}
+
+type fakeContainerCallerAdapter struct {
+	fn func(method string, params any) (json.RawMessage, error)
+}
+
+func (f *fakeContainerCallerAdapter) CallAndWait(_ context.Context, method string, params any) (json.RawMessage, error) {
+	return f.fn(method, params)
+}
