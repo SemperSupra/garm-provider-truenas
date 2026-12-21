@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 )
@@ -208,10 +209,10 @@ func (m *Manager) List(ctx context.Context, poolID string) ([]Instance, error) {
 }
 
 func (m *Manager) Delete(ctx context.Context, providerID string) error {
-	return m.deleteVerifiedApp(ctx, providerID)
+	return m.deleteVerifiedApp(ctx, providerID, nil)
 }
 
-func (m *Manager) deleteVerifiedApp(ctx context.Context, providerID string) error {
+func (m *Manager) deleteVerifiedApp(ctx context.Context, providerID string, listed *AppSpec) error {
 	app, err := m.client.GetApp(ctx, providerID)
 	if errors.Is(err, ErrNotFound) {
 		if !m.allowAppsDelete {
@@ -239,7 +240,17 @@ func (m *Manager) deleteVerifiedApp(ctx context.Context, providerID string) erro
 	}
 	// Note: TrueNAS app.delete has no atomic CAS/generation precondition; a
 	// post-read race remains possible at the native API boundary.
-	if err := m.client.DeleteApp(ctx, providerID); err != nil {
+	if listed != nil && !reflect.DeepEqual(*listed, app.Spec) {
+		return ErrManagedDrift
+	}
+	if guarded, ok := m.client.(interface {
+		DeleteExpectedApp(context.Context, AppSpec) error
+	}); ok {
+		err = guarded.DeleteExpectedApp(ctx, app.Spec)
+	} else {
+		err = m.client.DeleteApp(ctx, providerID)
+	}
+	if err != nil {
 		return err
 	}
 	if _, err := m.client.GetApp(ctx, providerID); err == nil {
@@ -316,7 +327,7 @@ func (m *Manager) RemoveAll(ctx context.Context) error {
 	}
 	// Validate the full owned snapshot before any destructive effect.
 	// This snapshot is not an atomic native generation/worker-idle fence.
-	seen := make(map[string]struct{}, len(apps))
+	seen := make(map[string]AppSpec, len(apps))
 	ownedNames := make([]string, 0, len(apps))
 	for _, app := range apps {
 		if app.Spec.ControllerID != m.controllerID {
@@ -328,7 +339,7 @@ func (m *Manager) RemoveAll(ctx context.Context) error {
 		if _, duplicate := seen[app.Spec.Name]; duplicate {
 			return ErrManagedDrift
 		}
-		seen[app.Spec.Name] = struct{}{}
+		seen[app.Spec.Name] = app.Spec
 		if isActive(app.State) {
 			return ErrActive
 		}
@@ -342,7 +353,8 @@ func (m *Manager) RemoveAll(ctx context.Context) error {
 	}
 	sort.Strings(ownedNames)
 	for _, name := range ownedNames {
-		if err := m.deleteVerifiedApp(ctx, name); err != nil {
+		listed := seen[name]
+		if err := m.deleteVerifiedApp(ctx, name, &listed); err != nil {
 			return err
 		}
 	}
