@@ -1,7 +1,8 @@
 # Classic TrueNAS vm-v1 compatibility profile
 
-Authority: `SemperSupra/garm-provider-truenas-private#15`, rolled up by
-`SemperSupra/garm-provider-truenas-private#43`.
+Authority: governed in the private development repository
+(`SemperSupra/garm-provider-truenas-private`); this public profile is
+source/static only and carries no admission of its own.
 
 This is a source/static compatibility profile, not a runtime support claim.
 25.04.1 remains deliberately `NOT_ADMITTED`; the initial vm-v1 family covers

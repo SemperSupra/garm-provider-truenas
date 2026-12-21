@@ -1,5 +1,14 @@
 # Three TrueNAS runtime backends for GARM
 
+> **Status note:** this document preserves an architectural decision record,
+> including historical sequencing language. It is not operational admission
+> and does not by itself establish qualification status: the only backend
+> this snapshot's configuration accepts is `apps` (`container` and `vm` are
+> rejected by the provider's own validation), and qualification claims rest
+> on separately governed private evidence that cannot be inspected from
+> this repository. For what public CI does and does not prove, see the
+> README's Status section.
+
 ## Decision
 
 The GARM TrueNAS integration will be designed around **one external-provider package with three independently qualified runtime-realization backends**:
@@ -242,7 +251,7 @@ The machine-readable authority is `internal/truenasstore/testdata/runtime-backen
 
 ## Sequencing
 
-The Apps backend has completed its capacity-one physical Stage 5 HIL and the exact-version nested G5 provider matrix. The next sequence is:
+The sequence below is the standing plan; the completion state of each step is governed in the private development repository and is not established by this document. The next sequence is:
 
 1. Preserve Apps as the reference baseline and keep its exact-version receipts regression-locked.
 2. Complete the GARM controller App generic Foundry F0-F5 matrix independently of provider backend work.
