@@ -40,6 +40,7 @@ type trueNASConfig struct {
 	Username            string `json:"username"`
 	APIKeyEnv           string `json:"api_key_env"`
 	Backend             string `json:"backend,omitempty"`
+	VMSeedParent        string `json:"vm_seed_parent,omitempty"`
 	Port                int    `json:"port,omitempty"`
 	InsecureSkipVerify  bool   `json:"insecure_skip_verify,omitempty"`
 	CallbackHostGateway bool   `json:"callback_host_gateway,omitempty"`
@@ -100,6 +101,7 @@ func (p *externalProvider) manager(ctx context.Context) (instanceManager, func()
 		return p.managerFactory(ctx)
 	}
 	var backend provider.Client
+	var tnStore *truenasstore.Store
 	var closeBackend func() error
 
 	switch p.cfg.Mode {
@@ -126,12 +128,13 @@ func (p *externalProvider) manager(ctx context.Context) (instanceManager, func()
 			return nil, nil, err
 		}
 		backend = store
+		tnStore = store
 		closeBackend = closer
 	default:
 		return nil, nil, fmt.Errorf("provider mode %q is not supported", p.cfg.Mode)
 	}
 
-	manager, err := provider.NewManager(backend, p.controllerID)
+	manager, err := p.newBackendManager(ctx, backend, tnStore)
 	if err != nil {
 		if closeBackend != nil {
 			_ = closeBackend()
@@ -139,6 +142,37 @@ func (p *externalProvider) manager(ctx context.Context) (instanceManager, func()
 		return nil, nil, err
 	}
 	return manager, closeBackend, nil
+}
+
+func (p *externalProvider) newBackendManager(ctx context.Context, backend provider.Client, tnStore *truenasstore.Store) (instanceManager, error) {
+	switch p.backendName() {
+	case trueNASBackendApps:
+		return provider.NewManager(backend, p.controllerID)
+	case trueNASBackendContainer:
+		if tnStore == nil {
+			return nil, fmt.Errorf("truenas store is required for container backend: %w", provider.ErrUnsupported)
+		}
+		sysVer, err := tnStore.ContainerSystemVersion(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return containerbackend.New(&truenasContainerClient{store: tnStore}, p.controllerID, sysVer)
+	case trueNASBackendVM:
+		if tnStore == nil {
+			return nil, fmt.Errorf("truenas store is required for vm backend: %w", provider.ErrUnsupported)
+		}
+		sysVer, err := tnStore.ContainerSystemVersion(ctx)
+		if err != nil {
+			return nil, err
+		}
+		var seedParent string
+		if p.cfg.TrueNAS != nil {
+			seedParent = p.cfg.TrueNAS.VMSeedParent
+		}
+		return vmbackend.New(&truenasVMClient{store: tnStore, seedParent: seedParent}, p.controllerID, sysVer)
+	default:
+		return nil, fmt.Errorf("truenas backend %q is not supported: %w", p.backendName(), provider.ErrUnsupported)
+	}
 }
 
 func (p *externalProvider) CreateInstance(ctx context.Context, bootstrap garmParams.BootstrapInstance) (garmParams.ProviderInstance, error) {
