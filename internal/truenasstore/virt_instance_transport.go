@@ -33,8 +33,9 @@ type VirtInstanceRecord struct {
 	UsernsIDMap json.RawMessage   `json:"userns_idmap,omitempty"`
 }
 
-// VirtDeviceSpec models a device entry in virt.instance.create (such as a host DISK bind mount).
+// VirtDeviceSpec models a device entry in virt.instance.create / device_add / device_list.
 type VirtDeviceSpec struct {
+	Name        string `json:"name,omitempty"`
 	DevType     string `json:"dev_type"`
 	Source      string `json:"source,omitempty"`
 	Destination string `json:"destination,omitempty"`
@@ -216,5 +217,48 @@ func (s *Store) DeleteVirtInstance(ctx context.Context, id string) error {
 		return provider.ErrManagedDrift
 	}
 	_, err := s.caller.CallAndWait(ctx, "virt.instance.delete", []any{id})
+	return err
+}
+
+// ListVirtDevices queries virt.instance.device_list for the exact instance ID.
+func (s *Store) ListVirtDevices(ctx context.Context, id string) ([]VirtDeviceSpec, error) {
+	if err := s.requireContainerCaller(); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(id) == "" {
+		return nil, provider.ErrManagedDrift
+	}
+	raw, err := s.caller.CallAndWait(ctx, "virt.instance.device_list", []any{id})
+	if err != nil {
+		return nil, fmt.Errorf("virt.instance.device_list %q: %w", id, err)
+	}
+	var devs []VirtDeviceSpec
+	if err := json.Unmarshal(raw, &devs); err != nil {
+		return nil, fmt.Errorf("decode virt.instance.device_list: %w", err)
+	}
+	return devs, nil
+}
+
+// AddVirtDevice attaches a device to a stopped virt.instance via virt.instance.device_add.
+func (s *Store) AddVirtDevice(ctx context.Context, id string, dev VirtDeviceSpec) error {
+	if err := s.requireContainerCaller(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(dev.DevType) == "" {
+		return provider.ErrManagedDrift
+	}
+	_, err := s.caller.CallAndWait(ctx, "virt.instance.device_add", []any{id, dev})
+	return err
+}
+
+// DeleteVirtDevice detaches a named device from a stopped virt.instance via virt.instance.device_delete.
+func (s *Store) DeleteVirtDevice(ctx context.Context, id, deviceName string) error {
+	if err := s.requireContainerCaller(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" || strings.TrimSpace(deviceName) == "" {
+		return provider.ErrManagedDrift
+	}
+	_, err := s.caller.CallAndWait(ctx, "virt.instance.device_delete", []any{id, deviceName})
 	return err
 }
