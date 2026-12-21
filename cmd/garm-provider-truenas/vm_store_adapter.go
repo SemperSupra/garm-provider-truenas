@@ -13,8 +13,9 @@ import (
 
 // truenasVMClient adapts truenasstore.Store's classic vm-v1 RPC methods to vmbackend.Client.
 type truenasVMClient struct {
-	store      *truenasstore.Store
-	seedParent string
+	store          *truenasstore.Store
+	seedParent     string
+	cachedTemplate *vmbackend.Template
 }
 
 var _ vmbackend.Client = (*truenasVMClient)(nil)
@@ -24,6 +25,9 @@ func (c *truenasVMClient) SystemVersion(ctx context.Context) (string, error) {
 }
 
 func (c *truenasVMClient) ResolveTemplate(ctx context.Context, family string) (vmbackend.Template, error) {
+	if c.cachedTemplate != nil {
+		return *c.cachedTemplate, nil
+	}
 	rec, err := c.store.GetVMByName(ctx, vmbackend.TemplateRuntimeName)
 	if err != nil {
 		return vmbackend.Template{}, err
@@ -37,6 +41,7 @@ func (c *truenasVMClient) ResolveTemplate(ctx context.Context, family string) (v
 	if tpl.Name == "" {
 		tpl.Name = family
 	}
+	c.cachedTemplate = &tpl
 	return tpl, nil
 }
 
@@ -45,7 +50,7 @@ func (c *truenasVMClient) GetByName(ctx context.Context, name string) (vmbackend
 	if err != nil {
 		return vmbackend.VM{}, err
 	}
-	return toBackendVM(rec), nil
+	return c.toBackendVM(ctx, rec), nil
 }
 
 func (c *truenasVMClient) Get(ctx context.Context, id int) (vmbackend.VM, error) {
@@ -53,7 +58,7 @@ func (c *truenasVMClient) Get(ctx context.Context, id int) (vmbackend.VM, error)
 	if err != nil {
 		return vmbackend.VM{}, err
 	}
-	return toBackendVM(rec), nil
+	return c.toBackendVM(ctx, rec), nil
 }
 
 func (c *truenasVMClient) List(ctx context.Context) ([]vmbackend.VM, error) {
@@ -63,7 +68,7 @@ func (c *truenasVMClient) List(ctx context.Context) ([]vmbackend.VM, error) {
 	}
 	out := make([]vmbackend.VM, 0, len(recs))
 	for _, rec := range recs {
-		out = append(out, toBackendVM(rec))
+		out = append(out, c.toBackendVM(ctx, rec))
 	}
 	return out, nil
 }
@@ -83,7 +88,7 @@ func (c *truenasVMClient) Clone(ctx context.Context, templateID int, spec vmback
 	if err != nil {
 		return vmbackend.VM{}, err
 	}
-	return toBackendVM(updated), nil
+	return c.toBackendVM(ctx, updated), nil
 }
 
 func (c *truenasVMClient) StageSeed(ctx context.Context, vmID int, spec vmbackend.SeedSpec) (string, error) {
@@ -146,12 +151,23 @@ func (c *truenasVMClient) Delete(ctx context.Context, id int) error {
 	return c.store.DeleteVM(ctx, id)
 }
 
-func toBackendVM(rec truenasstore.VMRecord) vmbackend.VM {
+func (c *truenasVMClient) toBackendVM(ctx context.Context, rec truenasstore.VMRecord) vmbackend.VM {
 	var seedRef string
+	var hasClonedTemplateZVOL bool
 	for _, dev := range rec.Devices {
 		if dev.Attributes.DType == "CDROM" && strings.HasSuffix(dev.Attributes.Path, "/seed.iso") {
 			seedRef = dev.Attributes.Path
-			break
+		}
+		if dev.Attributes.DType == "DISK" &&
+			strings.HasPrefix(dev.Attributes.Path, "/dev/zvol/") &&
+			strings.Contains(dev.Attributes.Path, "/"+vmbackend.TemplateRuntimeName+"_") {
+			hasClonedTemplateZVOL = true
+		}
+	}
+	var tpl vmbackend.Template
+	if hasClonedTemplateZVOL {
+		if resolved, err := c.ResolveTemplate(ctx, vmbackend.TemplateFamily); err == nil {
+			tpl = resolved
 		}
 	}
 	return vmbackend.VM{
@@ -162,6 +178,7 @@ func toBackendVM(rec truenasstore.VMRecord) vmbackend.VM {
 		Autostart:   rec.Autostart,
 		VCPUs:       rec.VCPUs,
 		MemoryBytes: rec.MemoryMiB * 1024 * 1024,
+		Template:    tpl,
 		SeedRef:     seedRef,
 	}
 }
