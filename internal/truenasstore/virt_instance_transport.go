@@ -197,7 +197,8 @@ func (s *Store) StartVirtInstance(ctx context.Context, id string) error {
 }
 
 // StopVirtInstance invokes virt.instance.stop for the exact instance ID.
-// TrueNAS 25.10.7 requires a positive timeout when force is false.
+// TrueNAS 25.10.7 requires a positive timeout when force is false; if graceful
+// shutdown does not complete within timeout, it falls back to force=true.
 func (s *Store) StopVirtInstance(ctx context.Context, id string, force bool) error {
 	if err := s.requireContainerCaller(); err != nil {
 		return err
@@ -210,6 +211,9 @@ func (s *Store) StopVirtInstance(ctx context.Context, id string, force bool) err
 		opts["timeout"] = 30
 	}
 	_, err := s.caller.CallAndWait(ctx, "virt.instance.stop", []any{id, opts})
+	if err != nil && !force {
+		_, err = s.caller.CallAndWait(ctx, "virt.instance.stop", []any{id, map[string]any{"force": true}})
+	}
 	return err
 }
 
