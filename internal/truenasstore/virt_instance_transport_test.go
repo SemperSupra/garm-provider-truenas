@@ -18,8 +18,20 @@ func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
 			case "virt.instance.create":
 				return json.RawMessage(`{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"STOPPED"}`), nil
 			case "virt.instance.query":
-				return json.RawMessage(`[{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"RUNNING"}]`), nil
-			case "virt.instance.start", "virt.instance.stop", "virt.instance.delete":
+				return json.RawMessage(`[{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"RUNNING","userns_idmap":{"uid":{"hostid":2147000001,"maprange":568,"nsid":0}}}]`), nil
+			case "virt.instance.stop":
+				args, ok := params.([]any)
+				if !ok || len(args) != 2 {
+					return nil, errors.New("virt.instance.stop requires [id, opts]")
+				}
+				opts, _ := args[1].(map[string]any)
+				if force, _ := opts["force"].(bool); !force {
+					if timeout, _ := opts["timeout"].(int); timeout <= 0 {
+						return nil, errors.New("timeout required when force is false")
+					}
+				}
+				return json.RawMessage(`null`), nil
+			case "virt.instance.start", "virt.instance.delete":
 				return json.RawMessage(`null`), nil
 			default:
 				return nil, errors.New("unexpected method: " + method)

@@ -22,14 +22,14 @@ type VirtImageChoice struct {
 
 // VirtInstanceRecord is the normalized TrueNAS 25.10.7 virt.instance.query payload.
 type VirtInstanceRecord struct {
-	ID           string `json:"id"`
-	Name         string `json:"name"`
-	Type         string `json:"type"`
-	Status       string `json:"status"`
-	Autostart    bool   `json:"autostart"`
-	CPU          string `json:"cpu"`
-	Memory       int64  `json:"memory"`
-	UsernsMapped bool   `json:"userns_idmap"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Type        string          `json:"type"`
+	Status      string          `json:"status"`
+	Autostart   bool            `json:"autostart"`
+	CPU         string          `json:"cpu"`
+	Memory      int64           `json:"memory"`
+	UsernsIDMap json.RawMessage `json:"userns_idmap,omitempty"`
 }
 
 // VirtInstanceCreateRequest models the supported virt.instance.create arguments for CONTAINER.
@@ -150,6 +150,7 @@ func (s *Store) StartVirtInstance(ctx context.Context, id string) error {
 }
 
 // StopVirtInstance invokes virt.instance.stop for the exact instance ID.
+// TrueNAS 25.10.7 requires a positive timeout when force is false.
 func (s *Store) StopVirtInstance(ctx context.Context, id string, force bool) error {
 	if err := s.requireContainerCaller(); err != nil {
 		return err
@@ -157,7 +158,11 @@ func (s *Store) StopVirtInstance(ctx context.Context, id string, force bool) err
 	if strings.TrimSpace(id) == "" {
 		return provider.ErrManagedDrift
 	}
-	_, err := s.caller.CallAndWait(ctx, "virt.instance.stop", []any{id, map[string]any{"force": force}})
+	opts := map[string]any{"force": force}
+	if !force {
+		opts["timeout"] = 30
+	}
+	_, err := s.caller.CallAndWait(ctx, "virt.instance.stop", []any{id, opts})
 	return err
 }
 
