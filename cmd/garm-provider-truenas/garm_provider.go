@@ -593,6 +593,7 @@ const providerConfigSchema = `{
         "username": {"type": "string", "minLength": 1},
         "api_key_env": {"type": "string", "minLength": 1, "default": "TRUENAS_API_KEY"},
         "backend": {"type": "string", "enum": ["apps", "container", "vm"], "default": "apps"},
+        "vm_seed_parent": {"type": "string", "minLength": 1},
         "port": {"type": "integer", "minimum": 0, "maximum": 65535},
         "insecure_skip_verify": {"const": false},
         "callback_host_gateway": {"type": "boolean", "default": false}
