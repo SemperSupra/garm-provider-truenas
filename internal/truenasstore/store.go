@@ -66,6 +66,7 @@ type jobCaller interface {
 type Store struct {
 	apps                appService
 	caller              jobCaller
+	uploader            fileUploader
 	callbackHostGateway bool
 	requireAbsenceProof bool
 	allowAppsDelete     bool
@@ -107,6 +108,7 @@ func Connect(ctx context.Context, cfg Config) (*Store, func() error, error) {
 	}
 
 	store := newSDKStore(ws, ws.Version())
+	store.uploader = newHTTPFileUploader(cfg, ws)
 	store.callbackHostGateway = cfg.CallbackHostGateway
 	if cfg.AllowAppsDelete {
 		store.allowAppsDelete = true
