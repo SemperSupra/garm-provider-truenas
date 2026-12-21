@@ -1,0 +1,69 @@
+package truenasstore
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"testing"
+
+	"github.com/SemperSupra/garm-provider-truenas/internal/provider"
+)
+
+func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
+	caller := &fakeContainerCaller{
+		reply: func(method string, params any) (json.RawMessage, error) {
+			switch method {
+			case "virt.instance.image_choices":
+				return json.RawMessage(`{"ubuntu/noble/default":{"label":"Ubuntu noble","os":"Ubuntu","release":"noble","archs":["amd64"],"variant":"default","instance_types":["CONTAINER","VM"]},"ubuntu/noble/desktop":{"label":"Desktop","os":"Ubuntu","release":"noble","archs":["amd64"],"variant":"desktop","instance_types":["VM"]}}`), nil
+			case "virt.instance.create":
+				return json.RawMessage(`{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"STOPPED"}`), nil
+			case "virt.instance.query":
+				return json.RawMessage(`[{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"RUNNING"}]`), nil
+			case "virt.instance.start", "virt.instance.stop", "virt.instance.delete":
+				return json.RawMessage(`null`), nil
+			default:
+				return nil, errors.New("unexpected method: " + method)
+			}
+		},
+	}
+
+	store := New(nil, caller)
+	ctx := context.Background()
+
+	choice, err := store.ResolveVirtContainerImage(ctx, "ubuntu/noble/default")
+	if err != nil || choice.Release != "noble" {
+		t.Fatalf("ResolveVirtContainerImage failed: %#v err=%v", choice, err)
+	}
+	if _, err := store.ResolveVirtContainerImage(ctx, "ubuntu/noble/desktop"); !errors.Is(err, provider.ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported for VM-only image, got %v", err)
+	}
+
+	created, err := store.CreateVirtInstance(ctx, VirtInstanceCreateRequest{
+		Name: "garm-v1", Image: "ubuntu/noble/default", InstanceType: "CONTAINER",
+	})
+	if err != nil || created.ID != "garm-v1" {
+		t.Fatalf("CreateVirtInstance failed: %#v err=%v", created, err)
+	}
+	if err := store.StartVirtInstance(ctx, "garm-v1"); err != nil {
+		t.Fatalf("StartVirtInstance failed: %v", err)
+	}
+	got, err := store.GetVirtInstanceByName(ctx, "garm-v1")
+	if err != nil || got.Status != "RUNNING" {
+		t.Fatalf("GetVirtInstanceByName failed: %#v err=%v", got, err)
+	}
+	if err := store.StopVirtInstance(ctx, "garm-v1", true); err != nil {
+		t.Fatalf("StopVirtInstance failed: %v", err)
+	}
+	if err := store.DeleteVirtInstance(ctx, "garm-v1"); err != nil {
+		t.Fatalf("DeleteVirtInstance failed: %v", err)
+	}
+
+	dupStore := New(nil, &fakeContainerCaller{
+		reply: func(method string, params any) (json.RawMessage, error) {
+			return json.RawMessage(`[{"id":"1","name":"garm-v1"},{"id":"2","name":"garm-v1"}]`), nil
+		},
+	})
+	if _, err := dupStore.GetVirtInstanceByName(ctx, "garm-v1"); !errors.Is(err, provider.ErrManagedDrift) {
+		t.Fatalf("expected ErrManagedDrift on duplicate virt instance, got %v", err)
+	}
+}
