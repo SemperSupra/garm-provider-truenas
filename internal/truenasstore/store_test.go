@@ -423,3 +423,57 @@ func TestConnectRejectsInsecureTLSBeforeNetwork(t *testing.T) {
 		t.Fatal("insecure TLS configuration unexpectedly accepted")
 	}
 }
+
+func TestExpectedAppAndInventory(t *testing.T) {
+	ctx := context.Background()
+	spec := fixedSpec()
+	compose, err := composeConfig(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current := appFromCompose(spec.Name, "STOPPED", compose)
+	var rows []truenas.App
+	apps := &truenas.MockAppService{
+		GetAppWithConfigFunc: func(context.Context, string) (*truenas.App, error) {
+			return current, nil
+		},
+		ListAppsFunc: func(context.Context) ([]truenas.App, error) {
+			return rows, nil
+		},
+	}
+	caller := &tnclient.MockClient{
+		CallAndWaitFunc: func(context.Context, string, any) (json.RawMessage, error) {
+			t.Fatal("unexpected native call")
+			return nil, nil
+		},
+	}
+	store := New(apps, caller)
+	store.SetAllowAppsDelete(true)
+	if err := store.DeleteApp(ctx, spec.Name); !errors.Is(err, provider.ErrRetirementWithheld) {
+		t.Fatalf("name-only deletion: %v", err)
+	}
+	expected, err := store.GetApp(ctx, spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected.Spec.PoolID = "another-pool"
+	if err := store.DeleteExpectedApp(ctx, expected.Spec); !errors.Is(err, provider.ErrManagedDrift) {
+		t.Fatalf("changed pool: %v", err)
+	}
+	current = nil
+	for _, inventory := range [][]truenas.App{nil, {{Name: spec.Name}}, {{Name: ""}}, {{Name: " " + spec.Name}}, {{Name: "other"}, {Name: "other"}}} {
+		rows = inventory
+		if len(rows) != 1 || rows[0].Name != spec.Name {
+			if _, err := store.ListApps(ctx); !errors.Is(err, ErrUnverifiedAbsence) {
+				t.Fatalf("invalid inventory: %v", err)
+			}
+		}
+		if _, err := store.GetApp(ctx, spec.Name); !errors.Is(err, ErrUnverifiedAbsence) {
+			t.Fatalf("unverified absence: %v", err)
+		}
+	}
+	rows = []truenas.App{}
+	if _, err := store.GetApp(ctx, spec.Name); !errors.Is(err, provider.ErrNotFound) {
+		t.Fatalf("confirmed absence: %v", err)
+	}
+}

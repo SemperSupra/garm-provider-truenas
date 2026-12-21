@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -72,7 +73,7 @@ type Store struct {
 	allowAppsDelete     bool
 }
 
-// SetAllowAppsDelete enables positive App deletion after pre-delete native
+// SetAllowAppsDelete enables guarded App deletion after pre-delete native
 // readback verification. By default Store.DeleteApp fails closed.
 func (s *Store) SetAllowAppsDelete(allow bool) {
 	s.allowAppsDelete = allow
@@ -219,6 +220,18 @@ func (s *Store) GetApp(ctx context.Context, name string) (provider.App, error) {
 		if s.requireAbsenceProof {
 			return provider.App{}, ErrUnverifiedAbsence
 		}
+		if s.allowAppsDelete {
+			// A point miss alone cannot establish absence on the enabled path.
+			rows, listErr := s.apps.ListApps(ctx)
+			if listErr != nil || !validInventory(rows) {
+				return provider.App{}, ErrUnverifiedAbsence
+			}
+			for _, row := range rows {
+				if row.Name == name {
+					return provider.App{}, ErrUnverifiedAbsence
+				}
+			}
+		}
 		return provider.App{}, provider.ErrNotFound
 	}
 	if app.Name != name {
@@ -246,6 +259,20 @@ func plausibleManagedAppName(name string) bool {
 	return ok && strings.TrimSpace(controller) != "" && strings.TrimSpace(requested) != ""
 }
 
+func validInventory(rows []truenas.App) bool {
+	if rows == nil {
+		return false
+	}
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		if row.Name == "" || strings.TrimSpace(row.Name) != row.Name || seen[row.Name] {
+			return false
+		}
+		seen[row.Name] = true
+	}
+	return true
+}
+
 func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 	if s == nil || s.apps == nil {
 		return nil, errors.New("TrueNAS app service is required")
@@ -253,6 +280,9 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 	apps, err := s.apps.ListApps(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if s.allowAppsDelete && !validInventory(apps) {
+		return nil, ErrUnverifiedAbsence
 	}
 	sort.Slice(apps, func(i, j int) bool { return apps[i].Name < apps[j].Name })
 	// Reject ambiguous plausible inventory before performing any detail reads.
@@ -298,6 +328,16 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 }
 
 func (s *Store) DeleteApp(ctx context.Context, name string) error {
+	return provider.ErrRetirementWithheld
+}
+
+// DeleteExpectedApp compares the manager's snapshot with the last native read.
+// This does not provide an atomic generation precondition.
+func (s *Store) DeleteExpectedApp(ctx context.Context, expected provider.AppSpec) error {
+	if expected.ControllerID == "" || expected.PoolID == "" {
+		return provider.ErrManagedDrift
+	}
+	name := expected.Name
 	if s == nil || s.caller == nil {
 		return errors.New("TrueNAS job caller is required")
 	}
@@ -315,7 +355,7 @@ func (s *Store) DeleteApp(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if app.Spec.Name != name {
+	if app.Spec.Name != name || !reflect.DeepEqual(app.Spec, expected) {
 		return provider.ErrManagedDrift
 	}
 	if app.State != provider.StateStopped && app.State != provider.StateCrashed {
