@@ -91,18 +91,26 @@ func (c *truenasVMClient) StageSeed(ctx context.Context, vmID int, spec vmbacken
 	if parent == "" {
 		return "", fmt.Errorf("VM seed parent dataset is required: %w", provider.ErrUnsupported)
 	}
+	isoBytes, err := truenasstore.BuildNoCloudISO([]byte(spec.MetaData), []byte(spec.UserData))
+	if err != nil {
+		return "", fmt.Errorf("build NoCloud ISO: %w", err)
+	}
 	dataset := fmt.Sprintf("%s/garm-vm-seed-%d", parent, vmID)
 	if err := c.store.CreateVMSeedDataset(ctx, dataset); err != nil {
 		return "", err
 	}
-	mount := "/mnt/" + dataset
-	if err := c.store.PutContainerFile(ctx, mount+"/meta-data", []byte(spec.MetaData), 0o600); err != nil {
+	isoPath := "/mnt/" + dataset + "/seed.iso"
+	if err := c.store.PutContainerFile(ctx, isoPath, isoBytes, 0o600); err != nil {
 		return "", err
 	}
-	if err := c.store.PutContainerFile(ctx, mount+"/user-data", []byte(spec.UserData), 0o600); err != nil {
-		return "", err
+	st, err := c.store.StatContainerFile(ctx, isoPath)
+	if err != nil {
+		return "", fmt.Errorf("stat staged NoCloud ISO: %w", err)
 	}
-	return mount + "/seed.iso", nil
+	if st.Size != int64(len(isoBytes)) {
+		return "", fmt.Errorf("staged NoCloud ISO size %d != %d: %w", st.Size, len(isoBytes), provider.ErrManagedDrift)
+	}
+	return isoPath, nil
 }
 
 func (c *truenasVMClient) AttachSeed(ctx context.Context, vmID int, ref string) error {
