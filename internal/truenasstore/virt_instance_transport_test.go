@@ -57,12 +57,6 @@ func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
 		Image:        "ubuntu/noble/default",
 		InstanceType: "CONTAINER",
 		Environment:  map[string]string{"GARM_TEST": "1"},
-		Devices: []VirtDeviceSpec{{
-			DevType:     "DISK",
-			Source:      "/mnt/Apps/garm-seed-1",
-			Destination: "/run/garm",
-			ReadOnly:    true,
-		}},
 	})
 	if err != nil || created.ID != "garm-v1" {
 		t.Fatalf("CreateVirtInstance failed: %#v err=%v", created, err)
@@ -92,5 +86,56 @@ func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
 	})
 	if _, err := dupStore.GetVirtInstanceByName(ctx, "garm-v1"); !errors.Is(err, provider.ErrManagedDrift) {
 		t.Fatalf("expected ErrManagedDrift on duplicate virt instance, got %v", err)
+	}
+}
+
+func TestVirtSeedDeviceWireAndAdmission(t *testing.T) {
+	seed := VirtDeviceSpec{
+		DevType:     "DISK",
+		Source:      "/mnt/testpool/seed-fixture",
+		Destination: "/opt/garm",
+		ReadOnly:    true,
+	}
+	req := VirtInstanceCreateRequest{Name: "garm-v1", InstanceType: "CONTAINER", Devices: []VirtDeviceSpec{seed}}
+	raw, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire struct {
+		Devices []struct {
+			Kind   string `json:"dev_type"`
+			From   string `json:"source"`
+			To     string `json:"destination"`
+			Locked bool   `json:"readonly"`
+		} `json:"devices"`
+	}
+	if err := json.Unmarshal(raw, &wire); err != nil || len(wire.Devices) != 1 {
+		t.Fatalf("seed device encoding: %v", err)
+	}
+	d := wire.Devices[0]
+	if d.Kind != "DISK" || d.From != seed.Source || d.To != "/opt/garm" || !d.Locked {
+		t.Fatal("seed device wire mismatch")
+	}
+
+	calls := 0
+	store := New(nil, &fakeContainerCaller{
+		reply: func(string, any) (json.RawMessage, error) {
+			calls++
+			return nil, errors.New("unexpected native call")
+		},
+	})
+	writable, masked, foreign, other := seed, seed, seed, seed
+	writable.ReadOnly = false
+	masked.Destination = "/run/garm"
+	foreign.Source = "/mnt/other"
+	other.DevType = "NIC"
+	for _, devices := range [][]VirtDeviceSpec{{seed}, {writable}, {masked}, {foreign}, {other}, {seed, seed}, {{}}} {
+		req.Devices = devices
+		if _, err := store.CreateVirtInstance(context.Background(), req); !errors.Is(err, provider.ErrUnsupported) {
+			t.Fatalf("unbound devices: %v", err)
+		}
+	}
+	if calls != 0 {
+		t.Fatalf("unexpected native calls: %d", calls)
 	}
 }
