@@ -68,7 +68,7 @@ func (s *Store) ResolveVirtContainerImage(ctx context.Context, imageName string)
 	if strings.TrimSpace(imageName) == "" {
 		return VirtImageChoice{}, provider.ErrUnsupported
 	}
-	raw, err := s.caller.CallAndWait(ctx, "virt.instance.image_choices", nil)
+	raw, err := s.callDirect(ctx, "virt.instance.image_choices", nil)
 	if err != nil {
 		return VirtImageChoice{}, fmt.Errorf("query virt.instance.image_choices: %w", err)
 	}
@@ -94,7 +94,7 @@ func (s *Store) GetVirtInstanceByName(ctx context.Context, name string) (VirtIns
 	if strings.TrimSpace(name) == "" {
 		return VirtInstanceRecord{}, provider.ErrManagedDrift
 	}
-	raw, err := s.caller.CallAndWait(ctx, "virt.instance.query", []any{
+	raw, err := s.callDirect(ctx, "virt.instance.query", []any{
 		[][]any{{"name", "=", name}},
 	})
 	if err != nil {
@@ -121,7 +121,7 @@ func (s *Store) ListVirtInstances(ctx context.Context) ([]VirtInstanceRecord, er
 	if err := s.requireContainerCaller(); err != nil {
 		return nil, err
 	}
-	raw, err := s.caller.CallAndWait(ctx, "virt.instance.query", nil)
+	raw, err := s.callDirect(ctx, "virt.instance.query", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +165,7 @@ func (s *Store) UpdateVirtInstance(ctx context.Context, id string, req VirtInsta
 	if req.Environment == nil {
 		req.Environment = map[string]string{}
 	}
-	raw, err := s.caller.CallAndWait(ctx, "virt.instance.update", []any{id, req})
+	raw, err := s.callDirect(ctx, "virt.instance.update", []any{id, req})
 	if err != nil {
 		return VirtInstanceRecord{}, fmt.Errorf("virt.instance.update %q: %w", id, err)
 	}
@@ -228,7 +228,7 @@ func (s *Store) ListVirtDevices(ctx context.Context, id string) ([]VirtDeviceSpe
 	if strings.TrimSpace(id) == "" {
 		return nil, provider.ErrManagedDrift
 	}
-	raw, err := s.caller.CallAndWait(ctx, "virt.instance.device_list", []any{id})
+	raw, err := s.callDirect(ctx, "virt.instance.device_list", []any{id})
 	if err != nil {
 		return nil, fmt.Errorf("virt.instance.device_list %q: %w", id, err)
 	}
@@ -247,7 +247,7 @@ func (s *Store) AddVirtDevice(ctx context.Context, id string, dev VirtDeviceSpec
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(dev.DevType) == "" {
 		return provider.ErrManagedDrift
 	}
-	_, err := s.caller.CallAndWait(ctx, "virt.instance.device_add", []any{id, dev})
+	_, err := s.callDirect(ctx, "virt.instance.device_add", []any{id, dev})
 	return err
 }
 
@@ -259,6 +259,6 @@ func (s *Store) DeleteVirtDevice(ctx context.Context, id, deviceName string) err
 	if strings.TrimSpace(id) == "" || strings.TrimSpace(deviceName) == "" {
 		return provider.ErrManagedDrift
 	}
-	_, err := s.caller.CallAndWait(ctx, "virt.instance.device_delete", []any{id, deviceName})
+	_, err := s.callDirect(ctx, "virt.instance.device_delete", []any{id, deviceName})
 	return err
 }

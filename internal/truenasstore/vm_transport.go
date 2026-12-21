@@ -57,7 +57,7 @@ func (s *Store) GetVMByName(ctx context.Context, name string) (VMRecord, error) 
 	if strings.TrimSpace(name) == "" {
 		return VMRecord{}, provider.ErrManagedDrift
 	}
-	raw, err := s.caller.CallAndWait(ctx, "vm.query", []any{
+	raw, err := s.callDirect(ctx, "vm.query", []any{
 		[][]any{{"name", "=", name}},
 	})
 	if err != nil {
@@ -87,7 +87,7 @@ func (s *Store) GetVM(ctx context.Context, id int) (VMRecord, error) {
 	if id <= 0 {
 		return VMRecord{}, provider.ErrManagedDrift
 	}
-	raw, err := s.caller.CallAndWait(ctx, "vm.query", []any{
+	raw, err := s.callDirect(ctx, "vm.query", []any{
 		[][]any{{"id", "=", id}},
 	})
 	if err != nil {
@@ -111,7 +111,7 @@ func (s *Store) ListVMs(ctx context.Context) ([]VMRecord, error) {
 	if err := s.requireContainerCaller(); err != nil {
 		return nil, err
 	}
-	raw, err := s.caller.CallAndWait(ctx, "vm.query", nil)
+	raw, err := s.callDirect(ctx, "vm.query", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func (s *Store) CloneVM(ctx context.Context, templateID int, name string) (VMRec
 	if templateID <= 0 || strings.TrimSpace(name) == "" {
 		return VMRecord{}, provider.ErrManagedDrift
 	}
-	if _, err := s.caller.CallAndWait(ctx, "vm.clone", []any{templateID, name}); err != nil {
+	if _, err := s.callDirect(ctx, "vm.clone", []any{templateID, name}); err != nil {
 		return VMRecord{}, fmt.Errorf("vm.clone %d -> %q: %w", templateID, name, err)
 	}
 	return s.GetVMByName(ctx, name)
@@ -144,7 +144,7 @@ func (s *Store) UpdateVM(ctx context.Context, id int, req VMUpdateRequest) (VMRe
 	if id <= 0 {
 		return VMRecord{}, provider.ErrManagedDrift
 	}
-	if _, err := s.caller.CallAndWait(ctx, "vm.update", []any{id, req}); err != nil {
+	if _, err := s.callDirect(ctx, "vm.update", []any{id, req}); err != nil {
 		return VMRecord{}, fmt.Errorf("vm.update %d: %w", id, err)
 	}
 	return s.GetVM(ctx, id)
@@ -158,11 +158,12 @@ func (s *Store) StartVM(ctx context.Context, id int) error {
 	if id <= 0 {
 		return provider.ErrManagedDrift
 	}
-	_, err := s.caller.CallAndWait(ctx, "vm.start", []any{id, map[string]any{}})
+	_, err := s.callDirect(ctx, "vm.start", []any{id, map[string]any{}})
 	return err
 }
 
 // StopVM invokes vm.stop for the exact VM ID.
+// When force is false, force_after_timeout is enabled so a wedged guest does not remain RUNNING.
 func (s *Store) StopVM(ctx context.Context, id int, force bool) error {
 	if err := s.requireContainerCaller(); err != nil {
 		return err
@@ -170,7 +171,11 @@ func (s *Store) StopVM(ctx context.Context, id int, force bool) error {
 	if id <= 0 {
 		return provider.ErrManagedDrift
 	}
-	_, err := s.caller.CallAndWait(ctx, "vm.stop", []any{id, map[string]any{"force": force}})
+	opts := map[string]any{"force": force}
+	if !force {
+		opts["force_after_timeout"] = true
+	}
+	_, err := s.caller.CallAndWait(ctx, "vm.stop", []any{id, opts})
 	return err
 }
 
@@ -182,7 +187,7 @@ func (s *Store) DeleteVM(ctx context.Context, id int) error {
 	if id <= 0 {
 		return provider.ErrManagedDrift
 	}
-	_, err := s.caller.CallAndWait(ctx, "vm.delete", []any{id, map[string]any{"zvols": true, "force": false}})
+	_, err := s.callDirect(ctx, "vm.delete", []any{id, map[string]any{"zvols": true, "force": false}})
 	return err
 }
 
@@ -194,7 +199,7 @@ func (s *Store) AttachVMCDROM(ctx context.Context, vmID int, isoPath string) (VM
 	if vmID <= 0 || !strings.HasPrefix(isoPath, "/") {
 		return VMDeviceRecord{}, provider.ErrManagedDrift
 	}
-	raw, err := s.caller.CallAndWait(ctx, "vm.device.create", []any{map[string]any{
+	raw, err := s.callDirect(ctx, "vm.device.create", []any{map[string]any{
 		"vm": vmID,
 		"attributes": map[string]any{
 			"dtype": "CDROM",
@@ -222,7 +227,7 @@ func (s *Store) DetachVMCDROM(ctx context.Context, vmID int, isoPath string) err
 	if vmID <= 0 || strings.TrimSpace(isoPath) == "" {
 		return provider.ErrManagedDrift
 	}
-	raw, err := s.caller.CallAndWait(ctx, "vm.device.query", []any{
+	raw, err := s.callDirect(ctx, "vm.device.query", []any{
 		[][]any{{"vm", "=", vmID}},
 	})
 	if err != nil {
@@ -234,7 +239,7 @@ func (s *Store) DetachVMCDROM(ctx context.Context, vmID int, isoPath string) err
 	}
 	for _, dev := range devices {
 		if dev.Attributes.DType == "CDROM" && dev.Attributes.Path == isoPath {
-			if _, err := s.caller.CallAndWait(ctx, "vm.device.delete", []any{
+			if _, err := s.callDirect(ctx, "vm.device.delete", []any{
 				dev.ID,
 				map[string]any{"zvol": false, "raw_file": false, "force": false},
 			}); err != nil {
@@ -269,7 +274,7 @@ func (s *Store) GetDataset(ctx context.Context, dataset string) (DatasetRecord, 
 	if strings.TrimSpace(dataset) == "" {
 		return DatasetRecord{}, provider.ErrManagedDrift
 	}
-	raw, err := s.caller.CallAndWait(ctx, "pool.dataset.query", []any{
+	raw, err := s.callDirect(ctx, "pool.dataset.query", []any{
 		[][]any{{"id", "=", dataset}},
 		map[string]any{
 			"extra": map[string]any{
@@ -301,7 +306,7 @@ func (s *Store) CreateVMSeedDataset(ctx context.Context, dataset string) error {
 	if strings.TrimSpace(dataset) == "" {
 		return provider.ErrManagedDrift
 	}
-	_, err := s.caller.CallAndWait(ctx, "pool.dataset.create", []any{map[string]any{
+	_, err := s.callDirect(ctx, "pool.dataset.create", []any{map[string]any{
 		"name": dataset,
 		"type": "FILESYSTEM",
 	}})
@@ -316,7 +321,7 @@ func (s *Store) DeleteVMSeedDataset(ctx context.Context, dataset string) error {
 	if strings.TrimSpace(dataset) == "" {
 		return provider.ErrManagedDrift
 	}
-	_, err := s.caller.CallAndWait(ctx, "pool.dataset.delete", []any{
+	_, err := s.callDirect(ctx, "pool.dataset.delete", []any{
 		dataset,
 		map[string]any{"recursive": false, "force": false},
 	})

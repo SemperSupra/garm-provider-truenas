@@ -64,6 +64,17 @@ type jobCaller interface {
 	CallAndWait(context.Context, string, any) (json.RawMessage, error)
 }
 
+type directCaller interface {
+	Call(context.Context, string, any) (json.RawMessage, error)
+}
+
+func (s *Store) callDirect(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if dc, ok := s.caller.(directCaller); ok {
+		return dc.Call(ctx, method, params)
+	}
+	return s.caller.CallAndWait(ctx, method, params)
+}
+
 type Store struct {
 	apps                appService
 	caller              jobCaller
