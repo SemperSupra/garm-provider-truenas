@@ -53,7 +53,16 @@ func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
 	}
 
 	created, err := store.CreateVirtInstance(ctx, VirtInstanceCreateRequest{
-		Name: "garm-v1", Image: "ubuntu/noble/default", InstanceType: "CONTAINER",
+		Name:         "garm-v1",
+		Image:        "ubuntu/noble/default",
+		InstanceType: "CONTAINER",
+		Environment:  map[string]string{"GARM_TEST": "1"},
+		Devices: []VirtDeviceSpec{{
+			DevType:     "DISK",
+			Source:      "/mnt/Apps/garm-seed-1",
+			Destination: "/run/garm",
+			ReadOnly:    true,
+		}},
 	})
 	if err != nil || created.ID != "garm-v1" {
 		t.Fatalf("CreateVirtInstance failed: %#v err=%v", created, err)
