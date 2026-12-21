@@ -1,0 +1,174 @@
+package truenasstore
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/SemperSupra/garm-provider-truenas/internal/provider"
+)
+
+// VirtImageChoice describes an entry from TrueNAS 25.10.7 virt.instance.image_choices.
+type VirtImageChoice struct {
+	Label         string   `json:"label"`
+	OS            string   `json:"os"`
+	Release       string   `json:"release"`
+	Archs         []string `json:"archs"`
+	Variant       string   `json:"variant"`
+	InstanceTypes []string `json:"instance_types"`
+}
+
+// VirtInstanceRecord is the normalized TrueNAS 25.10.7 virt.instance.query payload.
+type VirtInstanceRecord struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Type         string `json:"type"`
+	Status       string `json:"status"`
+	Autostart    bool   `json:"autostart"`
+	CPU          string `json:"cpu"`
+	Memory       int64  `json:"memory"`
+	UsernsMapped bool   `json:"userns_idmap"`
+}
+
+// VirtInstanceCreateRequest models the supported virt.instance.create arguments for CONTAINER.
+type VirtInstanceCreateRequest struct {
+	Name         string `json:"name"`
+	Image        string `json:"image"`
+	InstanceType string `json:"instance_type"`
+	Autostart    bool   `json:"autostart"`
+	CPU          string `json:"cpu,omitempty"`
+	Memory       int64  `json:"memory,omitempty"`
+}
+
+// ResolveVirtContainerImage verifies that imageName exists in virt.instance.image_choices
+// and supports CONTAINER on amd64.
+func (s *Store) ResolveVirtContainerImage(ctx context.Context, imageName string) (VirtImageChoice, error) {
+	if err := s.requireContainerCaller(); err != nil {
+		return VirtImageChoice{}, err
+	}
+	if strings.TrimSpace(imageName) == "" {
+		return VirtImageChoice{}, provider.ErrUnsupported
+	}
+	raw, err := s.caller.CallAndWait(ctx, "virt.instance.image_choices", nil)
+	if err != nil {
+		return VirtImageChoice{}, fmt.Errorf("query virt.instance.image_choices: %w", err)
+	}
+	var choices map[string]VirtImageChoice
+	if err := json.Unmarshal(raw, &choices); err != nil {
+		return VirtImageChoice{}, fmt.Errorf("decode virt.instance.image_choices: %w", err)
+	}
+	choice, ok := choices[imageName]
+	if !ok {
+		return VirtImageChoice{}, fmt.Errorf("virt image %q not found: %w", imageName, provider.ErrNotFound)
+	}
+	if !slices.Contains(choice.InstanceTypes, "CONTAINER") || !slices.Contains(choice.Archs, "amd64") {
+		return VirtImageChoice{}, fmt.Errorf("virt image %q does not support amd64 CONTAINER: %w", imageName, provider.ErrUnsupported)
+	}
+	return choice, nil
+}
+
+// GetVirtInstanceByName queries virt.instance.query by exact name and fails closed on ambiguity.
+func (s *Store) GetVirtInstanceByName(ctx context.Context, name string) (VirtInstanceRecord, error) {
+	if err := s.requireContainerCaller(); err != nil {
+		return VirtInstanceRecord{}, err
+	}
+	if strings.TrimSpace(name) == "" {
+		return VirtInstanceRecord{}, provider.ErrManagedDrift
+	}
+	raw, err := s.caller.CallAndWait(ctx, "virt.instance.query", []any{
+		[][]any{{"name", "=", name}},
+	})
+	if err != nil {
+		return VirtInstanceRecord{}, err
+	}
+	var items []VirtInstanceRecord
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return VirtInstanceRecord{}, fmt.Errorf("decode virt.instance.query: %w", err)
+	}
+	if len(items) == 0 {
+		return VirtInstanceRecord{}, provider.ErrNotFound
+	}
+	if len(items) > 1 {
+		return VirtInstanceRecord{}, fmt.Errorf("multiple virt instances returned for %q: %w", name, provider.ErrManagedDrift)
+	}
+	if items[0].Name != name || strings.TrimSpace(items[0].ID) == "" {
+		return VirtInstanceRecord{}, provider.ErrManagedDrift
+	}
+	return items[0], nil
+}
+
+// ListVirtInstances queries all virt.instance.query entries.
+func (s *Store) ListVirtInstances(ctx context.Context) ([]VirtInstanceRecord, error) {
+	if err := s.requireContainerCaller(); err != nil {
+		return nil, err
+	}
+	raw, err := s.caller.CallAndWait(ctx, "virt.instance.query", nil)
+	if err != nil {
+		return nil, err
+	}
+	var items []VirtInstanceRecord
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("decode virt.instance.query list: %w", err)
+	}
+	return items, nil
+}
+
+// CreateVirtInstance invokes virt.instance.create for a CONTAINER and verifies identity.
+func (s *Store) CreateVirtInstance(ctx context.Context, req VirtInstanceCreateRequest) (VirtInstanceRecord, error) {
+	if err := s.requireContainerCaller(); err != nil {
+		return VirtInstanceRecord{}, err
+	}
+	if req.InstanceType != "CONTAINER" {
+		return VirtInstanceRecord{}, fmt.Errorf("virt instance_type must be CONTAINER: %w", provider.ErrUnsupported)
+	}
+	raw, err := s.caller.CallAndWait(ctx, "virt.instance.create", []any{req})
+	if err != nil {
+		return VirtInstanceRecord{}, fmt.Errorf("virt.instance.create %q: %w", req.Name, err)
+	}
+	var created VirtInstanceRecord
+	if err := json.Unmarshal(raw, &created); err != nil {
+		return VirtInstanceRecord{}, fmt.Errorf("decode virt.instance.create: %w", err)
+	}
+	if created.Name != req.Name || strings.TrimSpace(created.ID) == "" {
+		return VirtInstanceRecord{}, provider.ErrManagedDrift
+	}
+	return created, nil
+}
+
+// StartVirtInstance invokes virt.instance.start for the exact instance ID.
+func (s *Store) StartVirtInstance(ctx context.Context, id string) error {
+	if err := s.requireContainerCaller(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" {
+		return provider.ErrManagedDrift
+	}
+	_, err := s.caller.CallAndWait(ctx, "virt.instance.start", []any{id})
+	return err
+}
+
+// StopVirtInstance invokes virt.instance.stop for the exact instance ID.
+func (s *Store) StopVirtInstance(ctx context.Context, id string, force bool) error {
+	if err := s.requireContainerCaller(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" {
+		return provider.ErrManagedDrift
+	}
+	_, err := s.caller.CallAndWait(ctx, "virt.instance.stop", []any{id, map[string]any{"force": force}})
+	return err
+}
+
+// DeleteVirtInstance invokes virt.instance.delete for the exact instance ID.
+func (s *Store) DeleteVirtInstance(ctx context.Context, id string) error {
+	if err := s.requireContainerCaller(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(id) == "" {
+		return provider.ErrManagedDrift
+	}
+	_, err := s.caller.CallAndWait(ctx, "virt.instance.delete", []any{id})
+	return err
+}
