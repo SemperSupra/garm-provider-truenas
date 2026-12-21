@@ -33,8 +33,10 @@ func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
 					}
 				}
 				return json.RawMessage(`null`), nil
-			case "virt.instance.start", "virt.instance.delete":
+			case "virt.instance.start", "virt.instance.delete", "virt.instance.device_add", "virt.instance.device_delete":
 				return json.RawMessage(`null`), nil
+			case "virt.instance.device_list":
+				return json.RawMessage(`[{"name":"disk0","dev_type":"DISK","source":"/mnt/Apps/garm-seed-1","destination":"/opt/garm","readonly":true}]`), nil
 			default:
 				return nil, errors.New("unexpected method: " + method)
 			}
@@ -80,6 +82,16 @@ func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
 	}
 	if err := store.StopVirtInstance(ctx, "garm-v1", true); err != nil {
 		t.Fatalf("StopVirtInstance failed: %v", err)
+	}
+	if err := store.AddVirtDevice(ctx, "garm-v1", VirtDeviceSpec{DevType: "DISK", Source: "/mnt/Apps/garm-seed-1", Destination: "/opt/garm", ReadOnly: true}); err != nil {
+		t.Fatalf("AddVirtDevice failed: %v", err)
+	}
+	devs, err := store.ListVirtDevices(ctx, "garm-v1")
+	if err != nil || len(devs) != 1 || devs[0].Name != "disk0" {
+		t.Fatalf("ListVirtDevices failed: %#v err=%v", devs, err)
+	}
+	if err := store.DeleteVirtDevice(ctx, "garm-v1", "disk0"); err != nil {
+		t.Fatalf("DeleteVirtDevice failed: %v", err)
 	}
 	if err := store.DeleteVirtInstance(ctx, "garm-v1"); err != nil {
 		t.Fatalf("DeleteVirtInstance failed: %v", err)
