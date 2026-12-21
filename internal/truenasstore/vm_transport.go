@@ -245,6 +245,54 @@ func (s *Store) DetachVMCDROM(ctx context.Context, vmID int, isoPath string) err
 	return nil
 }
 
+// DatasetPropValue models a TrueNAS pool.dataset property object when extra.properties is requested.
+type DatasetPropValue struct {
+	RawValue string `json:"rawvalue"`
+	Value    string `json:"value"`
+}
+
+// DatasetRecord models a TrueNAS pool.dataset.query entry with ZFS GUID and createtxg.
+type DatasetRecord struct {
+	ID         string           `json:"id"`
+	Name       string           `json:"name"`
+	Type       string           `json:"type"`
+	Mountpoint string           `json:"mountpoint"`
+	GUID       DatasetPropValue `json:"guid"`
+	CreateTXG  DatasetPropValue `json:"createtxg"`
+}
+
+// GetDataset queries pool.dataset.query by exact ID with ZFS guid and createtxg properties.
+func (s *Store) GetDataset(ctx context.Context, dataset string) (DatasetRecord, error) {
+	if err := s.requireContainerCaller(); err != nil {
+		return DatasetRecord{}, err
+	}
+	if strings.TrimSpace(dataset) == "" {
+		return DatasetRecord{}, provider.ErrManagedDrift
+	}
+	raw, err := s.caller.CallAndWait(ctx, "pool.dataset.query", []any{
+		[][]any{{"id", "=", dataset}},
+		map[string]any{
+			"extra": map[string]any{
+				"properties": []string{"guid", "createtxg"},
+			},
+		},
+	})
+	if err != nil {
+		return DatasetRecord{}, err
+	}
+	var items []DatasetRecord
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return DatasetRecord{}, fmt.Errorf("decode pool.dataset.query: %w", err)
+	}
+	if len(items) == 0 {
+		return DatasetRecord{}, provider.ErrNotFound
+	}
+	if len(items) > 1 || items[0].ID != dataset || strings.TrimSpace(items[0].GUID.Value) == "" {
+		return DatasetRecord{}, provider.ErrManagedDrift
+	}
+	return items[0], nil
+}
+
 // CreateVMSeedDataset creates a per-runner filesystem dataset for NoCloud seed staging.
 func (s *Store) CreateVMSeedDataset(ctx context.Context, dataset string) error {
 	if err := s.requireContainerCaller(); err != nil {

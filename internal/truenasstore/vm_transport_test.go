@@ -32,6 +32,8 @@ func TestVMTransportLifecycleAndGuards(t *testing.T) {
 				return json.RawMessage(`true`), nil
 			case "pool.dataset.create":
 				return json.RawMessage(`{"id":"Apps/garm-seed-42"}`), nil
+			case "pool.dataset.query":
+				return json.RawMessage(`[{"id":"Apps/garm-seed-42","name":"Apps/garm-seed-42","type":"FILESYSTEM","mountpoint":"/mnt/Apps/garm-seed-42","guid":{"rawvalue":"5951114056050275593","value":"5951114056050275593"},"createtxg":{"rawvalue":"4242","value":"4242"}}]`), nil
 			case "pool.dataset.delete":
 				args := params.([]any)
 				deletedDataset = args[0].(string)
@@ -63,6 +65,10 @@ func TestVMTransportLifecycleAndGuards(t *testing.T) {
 	}
 	if err := store.CreateVMSeedDataset(ctx, "Apps/garm-seed-42"); err != nil {
 		t.Fatalf("CreateVMSeedDataset failed: %v", err)
+	}
+	ds, err := store.GetDataset(ctx, "Apps/garm-seed-42")
+	if err != nil || ds.GUID.Value != "5951114056050275593" || ds.CreateTXG.Value != "4242" {
+		t.Fatalf("GetDataset failed: %#v err=%v", ds, err)
 	}
 	dev, err := store.AttachVMCDROM(ctx, 42, "/mnt/Apps/garm-seed-42/seed.iso")
 	if err != nil || dev.ID != 99 {
