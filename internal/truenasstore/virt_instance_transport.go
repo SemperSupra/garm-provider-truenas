@@ -22,24 +22,31 @@ type VirtImageChoice struct {
 
 // VirtInstanceRecord is the normalized TrueNAS 25.10.7 virt.instance.query payload.
 type VirtInstanceRecord struct {
-	ID          string          `json:"id"`
-	Name        string          `json:"name"`
-	Type        string          `json:"type"`
-	Status      string          `json:"status"`
-	Autostart   bool            `json:"autostart"`
-	CPU         string          `json:"cpu"`
-	Memory      int64           `json:"memory"`
-	UsernsIDMap json.RawMessage `json:"userns_idmap,omitempty"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Type        string            `json:"type"`
+	Status      string            `json:"status"`
+	Autostart   bool              `json:"autostart"`
+	CPU         string            `json:"cpu"`
+	Memory      int64             `json:"memory"`
+	Environment map[string]string `json:"environment,omitempty"`
+	UsernsIDMap json.RawMessage   `json:"userns_idmap,omitempty"`
 }
 
 // VirtInstanceCreateRequest models the supported virt.instance.create arguments for CONTAINER.
 type VirtInstanceCreateRequest struct {
-	Name         string `json:"name"`
-	Image        string `json:"image"`
-	InstanceType string `json:"instance_type"`
-	Autostart    bool   `json:"autostart"`
-	CPU          string `json:"cpu,omitempty"`
-	Memory       int64  `json:"memory,omitempty"`
+	Name         string            `json:"name"`
+	Image        string            `json:"image"`
+	InstanceType string            `json:"instance_type"`
+	Autostart    bool              `json:"autostart"`
+	CPU          string            `json:"cpu,omitempty"`
+	Memory       int64             `json:"memory,omitempty"`
+	Environment  map[string]string `json:"environment,omitempty"`
+}
+
+// VirtInstanceUpdateRequest models virt.instance.update arguments (such as scrubbing environment).
+type VirtInstanceUpdateRequest struct {
+	Environment map[string]string `json:"environment"`
 }
 
 // ResolveVirtContainerImage verifies that imageName exists in virt.instance.image_choices
@@ -135,6 +142,31 @@ func (s *Store) CreateVirtInstance(ctx context.Context, req VirtInstanceCreateRe
 		return VirtInstanceRecord{}, provider.ErrManagedDrift
 	}
 	return created, nil
+}
+
+// UpdateVirtInstance invokes virt.instance.update for the exact instance ID (e.g. to scrub environment).
+func (s *Store) UpdateVirtInstance(ctx context.Context, id string, req VirtInstanceUpdateRequest) (VirtInstanceRecord, error) {
+	if err := s.requireContainerCaller(); err != nil {
+		return VirtInstanceRecord{}, err
+	}
+	if strings.TrimSpace(id) == "" {
+		return VirtInstanceRecord{}, provider.ErrManagedDrift
+	}
+	if req.Environment == nil {
+		req.Environment = map[string]string{}
+	}
+	raw, err := s.caller.CallAndWait(ctx, "virt.instance.update", []any{id, req})
+	if err != nil {
+		return VirtInstanceRecord{}, fmt.Errorf("virt.instance.update %q: %w", id, err)
+	}
+	var updated VirtInstanceRecord
+	if err := json.Unmarshal(raw, &updated); err != nil {
+		return VirtInstanceRecord{}, fmt.Errorf("decode virt.instance.update: %w", err)
+	}
+	if updated.ID != id {
+		return VirtInstanceRecord{}, provider.ErrManagedDrift
+	}
+	return updated, nil
 }
 
 // StartVirtInstance invokes virt.instance.start for the exact instance ID.

@@ -16,7 +16,9 @@ func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
 			case "virt.instance.image_choices":
 				return json.RawMessage(`{"ubuntu/noble/default":{"label":"Ubuntu noble","os":"Ubuntu","release":"noble","archs":["amd64"],"variant":"default","instance_types":["CONTAINER","VM"]},"ubuntu/noble/desktop":{"label":"Desktop","os":"Ubuntu","release":"noble","archs":["amd64"],"variant":"desktop","instance_types":["VM"]}}`), nil
 			case "virt.instance.create":
-				return json.RawMessage(`{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"STOPPED"}`), nil
+				return json.RawMessage(`{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"STOPPED","environment":{"GARM_TEST":"1"}}`), nil
+			case "virt.instance.update":
+				return json.RawMessage(`{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"RUNNING","environment":{}}`), nil
 			case "virt.instance.query":
 				return json.RawMessage(`[{"id":"garm-v1","name":"garm-v1","type":"CONTAINER","status":"RUNNING","userns_idmap":{"uid":{"hostid":2147000001,"maprange":568,"nsid":0}}}]`), nil
 			case "virt.instance.stop":
@@ -58,6 +60,10 @@ func TestVirtInstanceContainerTransportAndGuards(t *testing.T) {
 	}
 	if err := store.StartVirtInstance(ctx, "garm-v1"); err != nil {
 		t.Fatalf("StartVirtInstance failed: %v", err)
+	}
+	scrubbed, err := store.UpdateVirtInstance(ctx, "garm-v1", VirtInstanceUpdateRequest{})
+	if err != nil || len(scrubbed.Environment) != 0 {
+		t.Fatalf("UpdateVirtInstance failed: %#v err=%v", scrubbed, err)
 	}
 	got, err := store.GetVirtInstanceByName(ctx, "garm-v1")
 	if err != nil || got.Status != "RUNNING" {
