@@ -248,7 +248,7 @@ func (m *Manager) deleteVerifiedApp(ctx context.Context, providerID string, list
 	}); ok {
 		err = guarded.DeleteExpectedApp(ctx, app.Spec)
 	} else {
-		err = m.client.DeleteApp(ctx, providerID)
+		return ErrRetirementWithheld
 	}
 	if err != nil {
 		return err
@@ -324,6 +324,9 @@ func (m *Manager) RemoveAll(ctx context.Context) error {
 	apps, err := m.client.ListApps(ctx)
 	if err != nil {
 		return err
+	}
+	if m.allowAppsDelete && apps == nil {
+		return ErrManagedDrift
 	}
 	// Validate the full owned snapshot before any destructive effect.
 	// This snapshot is not an atomic native generation/worker-idle fence.

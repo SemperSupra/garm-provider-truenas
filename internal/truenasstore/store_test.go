@@ -449,6 +449,9 @@ func TestExpectedAppAndInventory(t *testing.T) {
 	}
 	store := New(apps, caller)
 	store.SetAllowAppsDelete(true)
+	if err := store.DeleteApp(ctx, spec.Name); !errors.Is(err, provider.ErrRetirementWithheld) {
+		t.Fatalf("name-only deletion: %v", err)
+	}
 	expected, err := store.GetApp(ctx, spec.Name)
 	if err != nil {
 		t.Fatal(err)
@@ -458,8 +461,13 @@ func TestExpectedAppAndInventory(t *testing.T) {
 		t.Fatalf("changed pool: %v", err)
 	}
 	current = nil
-	for _, inventory := range [][]truenas.App{nil, {{Name: spec.Name}}, {{Name: ""}}} {
+	for _, inventory := range [][]truenas.App{nil, {{Name: spec.Name}}, {{Name: ""}}, {{Name: " " + spec.Name}}, {{Name: "other"}, {Name: "other"}}} {
 		rows = inventory
+		if len(rows) != 1 || rows[0].Name != spec.Name {
+			if _, err := store.ListApps(ctx); !errors.Is(err, ErrUnverifiedAbsence) {
+				t.Fatalf("invalid inventory: %v", err)
+			}
+		}
 		if _, err := store.GetApp(ctx, spec.Name); !errors.Is(err, ErrUnverifiedAbsence) {
 			t.Fatalf("unverified absence: %v", err)
 		}
