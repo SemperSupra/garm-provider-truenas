@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 
@@ -219,6 +220,18 @@ func (s *Store) GetApp(ctx context.Context, name string) (provider.App, error) {
 		if s.requireAbsenceProof {
 			return provider.App{}, ErrUnverifiedAbsence
 		}
+		if s.allowAppsDelete {
+			// A point miss alone cannot establish absence on the enabled path.
+			rows, listErr := s.apps.ListApps(ctx)
+			if listErr != nil || rows == nil {
+				return provider.App{}, ErrUnverifiedAbsence
+			}
+			for _, row := range rows {
+				if strings.TrimSpace(row.Name) == "" || row.Name == name {
+					return provider.App{}, ErrUnverifiedAbsence
+				}
+			}
+		}
 		return provider.App{}, provider.ErrNotFound
 	}
 	if app.Name != name {
@@ -298,6 +311,19 @@ func (s *Store) ListApps(ctx context.Context) ([]provider.App, error) {
 }
 
 func (s *Store) DeleteApp(ctx context.Context, name string) error {
+	return s.deleteApp(ctx, name, nil)
+}
+
+// DeleteExpectedApp compares the manager's snapshot with the last native read.
+// This does not provide an atomic generation precondition.
+func (s *Store) DeleteExpectedApp(ctx context.Context, expected provider.AppSpec) error {
+	if expected.ControllerID == "" || expected.PoolID == "" {
+		return provider.ErrManagedDrift
+	}
+	return s.deleteApp(ctx, expected.Name, &expected)
+}
+
+func (s *Store) deleteApp(ctx context.Context, name string, expected *provider.AppSpec) error {
 	if s == nil || s.caller == nil {
 		return errors.New("TrueNAS job caller is required")
 	}
@@ -315,7 +341,7 @@ func (s *Store) DeleteApp(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if app.Spec.Name != name {
+	if app.Spec.Name != name || (expected != nil && !reflect.DeepEqual(app.Spec, *expected)) {
 		return provider.ErrManagedDrift
 	}
 	if app.State != provider.StateStopped && app.State != provider.StateCrashed {
