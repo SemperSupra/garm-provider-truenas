@@ -140,6 +140,11 @@ func (s *Store) CreateVirtInstance(ctx context.Context, req VirtInstanceCreateRe
 	if req.InstanceType != "CONTAINER" {
 		return VirtInstanceRecord{}, fmt.Errorf("virt instance_type must be CONTAINER: %w", provider.ErrUnsupported)
 	}
+	// A create request cannot attest ownership of its own host paths. Reject
+	// unbound devices at create time; attach verified seeds after create via AttachVerifiedVirtSeed.
+	if len(req.Devices) != 0 {
+		return VirtInstanceRecord{}, fmt.Errorf("unbound container devices: %w", provider.ErrUnsupported)
+	}
 	raw, err := s.caller.CallAndWait(ctx, "virt.instance.create", []any{req})
 	if err != nil {
 		return VirtInstanceRecord{}, fmt.Errorf("virt.instance.create %q: %w", req.Name, err)
