@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"path"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/SemperSupra/garm-provider-truenas/internal/containerbackend"
 	"github.com/SemperSupra/garm-provider-truenas/internal/provider"
+	"github.com/SemperSupra/garm-provider-truenas/internal/truenasstore"
 )
 
 type mockContainerClient struct {
@@ -245,5 +248,145 @@ func TestGARMExternalProviderContainerBackendAdapterLifecycle(t *testing.T) {
 
 	if _, err := ep.GetInstance(ctx, created.ProviderID); !errors.Is(err, garmErrors.ErrNotFound) {
 		t.Fatalf("GetInstance after Delete = %v, want ErrNotFound", err)
+	}
+}
+
+func TestContainerManagerWithTruenasContainerClientEndToEnd(t *testing.T) {
+	var exists bool
+	var name, desc, initCmd string
+	var initEnv map[string]string
+	var state = "STOPPED"
+	files := map[string]containerbackend.FileStat{}
+
+	caller := &fakeContainerCallerAdapter{
+		fn: func(method string, params any) (json.RawMessage, error) {
+			switch method {
+			case "system.version":
+				return json.RawMessage(`"TrueNAS-26.0.0-BETA.3"`), nil
+			case "container.image.query_registry":
+				b, _ := json.Marshal([]truenasstore.ContainerImage{{Name: containerbackend.ImageFamily, Version: "20261118_07:42"}})
+				return b, nil
+			case "container.query":
+				if !exists {
+					return json.RawMessage(`[]`), nil
+				}
+				b, _ := json.Marshal([]truenasstore.ContainerRecord{{
+					ID:                 77,
+					Name:               name,
+					Description:        desc,
+					State:              state,
+					Dataset:            "rdtepool/.truenas_containers/containers/" + name,
+					Image:              truenasstore.ContainerImage{Name: containerbackend.ImageFamily, Version: "20261118_07:42"},
+					Autostart:          false,
+					IDMapType:          "DEFAULT",
+					CapabilitiesPolicy: "DEFAULT",
+					Init:               initCmd,
+					InitEnv:            initEnv,
+				}})
+				return b, nil
+			case "container.create":
+				req := params.([]any)[0].(truenasstore.ContainerCreateRequest)
+				exists = true
+				name = req.Name
+				desc = req.Description
+				initCmd = req.Init
+				initEnv = req.InitEnv
+				state = "STOPPED"
+				b, _ := json.Marshal(truenasstore.ContainerRecord{
+					ID:                 77,
+					Name:               name,
+					Description:        desc,
+					State:              state,
+					Dataset:            "rdtepool/.truenas_containers/containers/" + name,
+					Image:              req.Image,
+					Autostart:          req.Autostart,
+					IDMapType:          req.IDMapType,
+					CapabilitiesPolicy: req.CapabilitiesPolicy,
+					Init:               initCmd,
+					InitEnv:            initEnv,
+				})
+				return b, nil
+			case "filesystem.put":
+				args := params.([]any)
+				p := args[0].(string)
+				opts := args[1].(map[string]any)
+				raw, _ := base64.StdEncoding.DecodeString(opts["content"].(string))
+				files[p] = containerbackend.FileStat{Size: int64(len(raw)), Mode: opts["mode"].(int)}
+				return json.RawMessage(`true`), nil
+			case "filesystem.stat":
+				p := params.([]any)[0].(string)
+				st, ok := files[p]
+				if !ok {
+					return nil, provider.ErrNotFound
+				}
+				b, _ := json.Marshal(map[string]any{"size": st.Size, "mode": st.Mode})
+				return b, nil
+			case "container.start":
+				state = "RUNNING"
+				for k := range files {
+					if strings.HasSuffix(k, containerbackend.BootstrapTokenPath) {
+						delete(files, k)
+					}
+				}
+				return json.RawMessage(`true`), nil
+			case "container.update":
+				req := params.([]any)[1].(truenasstore.ContainerUpdateRequest)
+				initCmd = req.Init
+				initEnv = req.InitEnv
+				b, _ := json.Marshal(truenasstore.ContainerRecord{
+					ID:                 77,
+					Name:               name,
+					Description:        desc,
+					State:              state,
+					Dataset:            "rdtepool/.truenas_containers/containers/" + name,
+					Image:              truenasstore.ContainerImage{Name: containerbackend.ImageFamily, Version: "20261118_07:42"},
+					Autostart:          false,
+					IDMapType:          "DEFAULT",
+					CapabilitiesPolicy: "DEFAULT",
+					Init:               initCmd,
+					InitEnv:            initEnv,
+				})
+				return b, nil
+			case "container.stop":
+				state = "STOPPED"
+				return json.RawMessage(`true`), nil
+			case "container.delete":
+				exists = false
+				return json.RawMessage(`true`), nil
+			default:
+				return nil, errors.New("unexpected method: " + method)
+			}
+		},
+	}
+
+	mgr, err := containerbackend.New(&truenasContainerClient{store: truenasstore.New(nil, caller)}, "ctrl-1", "TrueNAS-26.0.0-BETA.3")
+	if err != nil {
+		t.Fatalf("containerbackend.New failed: %v", err)
+	}
+	ctx := context.Background()
+	inst, err := mgr.Create(ctx, provider.Bootstrap{
+		Name:        "runner-c1",
+		OSType:      "linux",
+		Arch:        "amd64",
+		Flavor:      containerbackend.FlavorLinuxGeneral,
+		PoolID:      "pool-c1",
+		CallbackURL: "https://garm.example.invalid/cb",
+		MetadataURL: "https://garm.example.invalid/meta",
+		Token:       "tok-secret",
+	})
+	if err != nil || inst.ProviderID != "container:77" || inst.Status != "running" {
+		t.Fatalf("Create failed: %#v err=%v", inst, err)
+	}
+	if _, err := mgr.Get(ctx, inst.ProviderID); err != nil {
+		t.Fatalf("Get failed: %v", err)
+	}
+	if listed, err := mgr.List(ctx, "pool-c1"); err != nil || len(listed) != 1 {
+		t.Fatalf("List failed: %#v err=%v", listed, err)
+	}
+	if err := mgr.Stop(ctx, inst.ProviderID); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if err := mgr.Delete(ctx, inst.ProviderID); err != nil {
+		t.Fatalf("Delete failed: %v", err)
 	}
 }
