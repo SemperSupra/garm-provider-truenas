@@ -62,11 +62,8 @@ gate; **B0–B5** — the staged container-backend qualification rows;
 
 ## License
 
-No license has been granted for this source yet. Until a LICENSE file
-appears in this repository, the source is all-rights-reserved: public
-visibility is for inspection and evaluation, not reuse. This is a pending
-owner decision, stated plainly so the silence is not mistaken for
-permission.
+Licensed under the Apache License, Version 2.0. See `LICENSE` in this
+repository.
 
 ## MVP
 
