@@ -226,13 +226,17 @@ func (s *Store) UpdateContainer(ctx context.Context, id int, req ContainerUpdate
 	return updated, nil
 }
 
-// PutContainerFile stages a file via filesystem.put using base64 content and POSIX mode.
+// PutContainerFile stages a file via TrueNAS's /_upload filesystem.put input pipe
+// when an HTTP uploader is wired, falling back to CallAndWait in mock unit tests.
 func (s *Store) PutContainerFile(ctx context.Context, targetPath string, content []byte, mode int) error {
 	if err := s.requireContainerCaller(); err != nil {
 		return err
 	}
 	if !strings.HasPrefix(targetPath, "/") {
 		return fmt.Errorf("container file path must be absolute: %w", provider.ErrUnsupported)
+	}
+	if s.uploader != nil {
+		return s.uploader.UploadFile(ctx, targetPath, content, mode)
 	}
 	_, err := s.caller.CallAndWait(ctx, "filesystem.put", []any{
 		targetPath,
