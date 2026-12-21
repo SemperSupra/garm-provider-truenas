@@ -33,6 +33,14 @@ type VirtInstanceRecord struct {
 	UsernsIDMap json.RawMessage   `json:"userns_idmap,omitempty"`
 }
 
+// VirtDeviceSpec models a device entry in virt.instance.create (such as a host DISK bind mount).
+type VirtDeviceSpec struct {
+	DevType     string `json:"dev_type"`
+	Source      string `json:"source,omitempty"`
+	Destination string `json:"destination,omitempty"`
+	ReadOnly    bool   `json:"readonly,omitempty"`
+}
+
 // VirtInstanceCreateRequest models the supported virt.instance.create arguments for CONTAINER.
 type VirtInstanceCreateRequest struct {
 	Name         string            `json:"name"`
@@ -42,6 +50,7 @@ type VirtInstanceCreateRequest struct {
 	CPU          string            `json:"cpu,omitempty"`
 	Memory       int64             `json:"memory,omitempty"`
 	Environment  map[string]string `json:"environment,omitempty"`
+	Devices      []VirtDeviceSpec  `json:"devices,omitempty"`
 }
 
 // VirtInstanceUpdateRequest models virt.instance.update arguments (such as scrubbing environment).
